@@ -1379,6 +1379,13 @@ async function restoreAllFromGithub(){
       }
     }catch(e){}
     loadPay();
+    /* v13.1: رجیستری سرورها هم بازیابی شود (قبلاً با ری‌استارت گم می‌شد) */
+    try{
+      if(!fs.existsSync(SERVERS_FILE)){
+        if(!take("servers.json", SERVERS_FILE)) await ghGetFile("servers.json", SERVERS_FILE);
+      }
+    }catch(e){}
+    loadServers();
     /* فهرست کاربران */
     const idxLocal = path.join(USERS_DIR, "index.json");
     let index = null;
@@ -1389,7 +1396,19 @@ async function restoreAllFromGithub(){
       if(!take("users/index.json", idxLocal)) await ghGetFile("users/index.json", idxLocal);
       try{ index = JSON.parse(fs.readFileSync(idxLocal, "utf8")); }catch(e){ index = null; }
     }
-    const list = (index && Array.isArray(index.users)) ? index.users : [];
+    let list = (index && Array.isArray(index.users)) ? index.users : [];
+    /* v13.1: اگر فهرست در ابر نبود، خود پوشه‌ی users ابری فهرست را می‌سازد */
+    if(!list.length && cloudDir){
+      try{
+        const udir = path.join(cloudDir, "users");
+        if(fs.existsSync(udir)){
+          list = fs.readdirSync(udir, { withFileTypes: true })
+            .filter(d => d.isDirectory() && /^[A-Za-z0-9_\-]{5,}$/.test(d.name))
+            .map(d => ({ gid: d.name, email: "" }));
+          console.log("☁️ فهرست کاربران در ابر نبود — از پوشه ابری " + list.length + " کاربر پیدا شد");
+        }
+      }catch(e){}
+    }
     console.log("☁️ بازیابی: " + list.length + " کاربر از گیت‌هاب");
     for(const item of list){
       try{
@@ -1470,6 +1489,7 @@ async function restoreAllFromGithub(){
       }
     }
     saveAdmin(); /* v9.8.3: ثبت یکجای کاربران بازیابی‌شده در admin.json */
+    saveUserIndex(); /* v13.1: فهرست بازسازی و به ابر پوش می‌شود تا بازیابی بعدی مطمئن باشد */
     if(cloudDir){ try{ fs.rmSync(cloudDir, { recursive: true, force: true }); }catch(e){} }
     console.log("☁️ بازیابی از گیت‌هاب کامل شد");
   }catch(e){
