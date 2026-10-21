@@ -1327,7 +1327,7 @@ function saveUserIndex(){
     if(cloudEnabled() && !cloudBlocked){
       let inCache = false;
       try{ inCache = pushedShaCache.get("users/index.json") === blobSha(local); }catch(e){}
-      if(!inCache) ghPutFile("users/index.json", local).catch(() => {});
+      if(!inCache) ghPutFile("users/index.json", local).then(ok => { if(!ok) console.error("⚠️ پوش users/index.json ناموفق بود"); }).catch(e => console.error("⚠️ پوش users/index.json:", e.message));
     }
   }catch(e){ console.error("saveUserIndex:", e.message); }
 }
