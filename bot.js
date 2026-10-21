@@ -1,8 +1,22 @@
 /* ==================================================
    WhatsApp AI Bot — نسخه چندکاربره (Multi-Tenant) v9.8.9 (گروه تأیید کننده + عکس نمایه گروه‌ها) (ورود با نام کاربری/رمز)
-   هر کاربر با گوگل وارد می‌شود → حساب جدا → شماره واتساپ خودش
+   ورود فقط با نام کاربری/رمز که ادمین می‌سازد → حساب جدا → شماره واتساپ خودش
    دیتای هر کاربر (فیش/تنظیمات/نشست) کاملاً ایزوله است
    ================================================== */
+
+// .env loader — فقط متغیرهایی که از قبل تعیین نشده‌اند را پر می‌کند (Render بدون تغییر می‌ماند)
+(function(){
+  try{
+    const fs = require("fs"), path = require("path");
+    const p = path.join(__dirname, ".env");
+    if(!fs.existsSync(p)) return;
+    for(const line of fs.readFileSync(p, "utf8").split("\n")){
+      const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+      if(!m) continue;
+      if(process.env[m[1]] === undefined) process.env[m[1]] = m[2];
+    }
+  }catch(e){}
+})();
 
 const makeWASocket = require("@whiskeysockets/baileys").default;
 const {
@@ -37,7 +51,7 @@ const execFileAsync = promisify(execFile);
 
 const GROQ_API_URL = "https://api.groq.com/openai/v1";
 
-const _K_B64 = "Z3NrX2pVc3M1MDNjaWpnSlJRMWdHVjFpV0dkeWIzRllvakJacVlyZ0hpMkY3dm10WngzM0FoeW0sZ3NrXzZ6UTZJTVduSlV1NUl1b1M0amVwV0dkeWIzRlkyQjlQSFFlUGxlOWdDNjdlb2duV3BFRncsZ3NrXzFtQjFUeWVHYjNqeDRkV2RMUWMwV0dkeWIzRllFQnRpeGxlOTVDT053ako3Y0xOUk1XTDAsZ3NrX3ZIclUzNEptN1l1NVQ1eVo2NmlFV0dkeWIzRllhOU94SG41YUVlUFFqcWE5V2wxRDFyYnAsZ3NrX3pkOHVRenZ1Zzh4OXBGamVxRTc0V0dkeWIzRlkyQUNENnI1eXdmUjl6d01ZenFqbW52a08sZ3NrX1RJUFNhbkU3YkFjQWpDTGR0MWR4V0dkeWIzRllwMTVBM0ZTM292cDNsVDgxT25QSHJXSXosZ3NrX2IxdGdBZDVsTkJXb2N1cnFIU1lrV0dkeWIzRllWYkRzZHB4eEM5SDRHNXlsaWxta0x1RU0=";
+const _K_B64 = "Z3NrX2pVc3M1MDNjaWpnSlJRMWdHVjFpV0dkeWIzRllvakJacVlyZ0hpMkY3dm10WngzM0FoeW0sZ3NrXzZ6UTZJTVduSlV1NUl1b1M0amVwV0dkeWIzRlkyQjlQSFFlUGxlOWdDNjdlb2duV3BFRncsZ3NrXzFtQjFUeWVHYjNqeDRkV2RMUWMwV0dkeWIzRllFQnRpeGxlOTVDT053ako3Y0xOUk1XTDAsZ3NrX3ZIclUzNEptN1l1NVQ1eVo2NmlFV0dkeWIzRllhOU94SG41YUVlUFFqcWE5V2wxRDFyYnAsZ3NrX3pkOHVRenZ1Zzh4OXBGamVxRTc0V0dkeWIzRlkyQUNENnI1eXdmUjl6d01ZenFqbW52a08sZ3NrX1RJUFNhbkU3YkFjQWpDTGR0MWR4V0dkeWIzRllwMTVBM0ZTM292cDNsVDgxT25QSHJXSXosZ3NrX2IxdGdBZDVsTkJXb2N1cnFIU1lrV0dkeWIzRllWYkRzZHB4eEM5SDRHNXlsaWxta0x1RU0sZ3NrX2I3STJ6TW1MTEp1M2JnM3h6bTlZV0dkeWIzRllmeGtQMWk5RlB4V0ZYUlduazBpeHVSSXQsZ3NrXzRBN2tiUDhjWHdwN0pubWN3aTZzV0dkeWIzRlk0VThkT0xSUUlmSkVBbVBlZFRhd3dRT1gsZ3NrXzFFODRsbnZhbXF0c2tVTUd0QzVWV0dkeWIzRlkzVE9DU3pkNzBMMHBPTGcyQ3FRMWU1Wm4sZ3NrX1JNeUFaTmtFMjFYSzdtUWhadTV4V0dkeWIzRllZTE12OThsaG1URTg4RVRDaVhUSzl4bTUsZ3NrX3dkaUkwNDZQTUp3ZmhBcFV5YTgzV0dkeWIzRllCaE8zWjFzY1lFYUxQemNwaWs1RGd4ZDQsZ3NrXzBzS1VnRWd3T0plcjdJUkpLUWh5V0dkeWIzRllXM2l2RnU2RU5xeEl3clk1VVpxa1UydzE=";
 
 const GROQ_KEYS = (
   process.env.GROQ_KEYS ? process.env.GROQ_KEYS.split(",").map(k => k.trim()).filter(Boolean)
@@ -1381,8 +1395,8 @@ async function restoreAllFromGithub(){
       try{
         const gid = item.gid;
         if(!gid || !/^[A-Za-z0-9_\-]{5,}$/.test(gid)) continue;
-        /* v10.0.0: سیاست ادمین با حساب (gid پایه) گره می‌خورد، نه با هر شماره */
-        const _adminKey = parseSlotKey(gid).gid;
+        if(/--\d{1,2}$/.test(gid)) continue; /* v12.4: حساب‌های پیوند شده حذف شدند — دیتای قدیمی نادیده گرفته می‌شود */
+        const _adminKey = gid;
         /* v9.8.3: کاربران موجود ثبت/قفل می‌شوند تا سیاست سراسری جدید اثری بر آن‌ها نداشته باشد */
         if(!adminState.users[_adminKey]) adminState.users[_adminKey] = adminDefaults();
         const u = ensureUser(gid, { email: item.email || "" }, true); /* deferSave: پروفایل خالی نوشته نشود */
@@ -1494,21 +1508,14 @@ process.on("SIGTERM", () => {
 });
 
 /* ==================================================
-   AUTH — ورود با گوگل (OAuth 2.0) + سشن کوکی امضاشده
+   AUTH — ورود با نام کاربری/رمز (ادمین می‌سازد) + سشن کوکی امضاشده
    ================================================== */
 
-const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
-const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
 const SESSION_COOKIE = "wasid";
-/* v10.0.0: چندشماره‌ای — اسلات. کوکی «waslot» شماره فعال مرورگر را نگه می‌دارد.
-   اسلات ۱ = همان کاربر قدیمی (کاملاً سازگار با دیتای موجود)؛ اسلات‌های بعدی: gid--N */
-const SLOT_COOKIE = "waslot";
-const SLOT_SEP = "--";
-function slotKey(gid, slot){ return (slot && slot > 1) ? gid + SLOT_SEP + slot : gid; }
 /* پلن‌ها: فقط پرو و ویژه — تنها محدودیت، زمان اعتبار است (قابل تمدید) */
 const PLANS = {
-  pro:     { name: "پرو",  price: "۲۵ دالر / ۳۰ روز", days: 30, maxSlots: 99, maxGroups: 0, dailyReceipts: 0, bothFeatures: true, features: [] },
-  premium: { name: "ویژه", price: "۴۵ دالر / ۶۰ روز", days: 60, maxSlots: 99, maxGroups: 0, dailyReceipts: 0, bothFeatures: true, features: [] }
+  pro:     { name: "پرو",  price: "۲۵ دالر / ۳۰ روز", days: 30, maxGroups: 0, dailyReceipts: 0, bothFeatures: true, features: [] },
+  premium: { name: "ویژه", price: "۴۵ دالر / ۶۰ روز", days: 60, maxGroups: 0, dailyReceipts: 0, bothFeatures: true, features: [] }
 };
 
 function planInfo(gidBase){
@@ -1516,8 +1523,9 @@ function planInfo(gidBase){
   if(!u) u = ensureUser(gidBase, {});
   const now = Date.now();
   let p = u.meta.plan;
-  if(!p || !PLANS[p.type]){
-    p = { type: "pro", at: now, expires: 0 }; /* بدون پلن — تا فعال‌سازی یا تمدید، منقضی است */
+  if(!p || !PLANS[p.type] || !p.expires){
+    /* پیش‌فرض: پلن پرو فعال برای ۳۰ روز */
+    p = { type: "pro", at: now, expires: now + PLANS.pro.days * 86400000 };
     u.meta.plan = p;
     u.saveMeta();
   }
@@ -1533,7 +1541,7 @@ function planPublic(gidBase){
     expiresAt: info.p.expires,
     daysLeft: Math.max(0, Math.ceil((info.p.expires - now) / 86400000)),
     expired: info.expired,
-    maxSlots: info.cfg.maxSlots, maxGroups: info.cfg.maxGroups,
+    maxGroups: info.cfg.maxGroups,
     dailyReceipts: info.cfg.dailyReceipts, bothFeatures: info.cfg.bothFeatures,
     usedToday: (info.u.meta.usage && info.u.meta.usage.day === new Date().toISOString().slice(0, 10)) ? info.u.meta.usage.count : 0
   };
@@ -1555,30 +1563,6 @@ function usageBump(gidBase){
 }
 
 function toFaDigits(n){ return String(n).replace(/\d/g, d => "۰۱۲۳۴۵۶۷۸۹"[+d]); }
-function parseSlotKey(key){
-  key = String(key || "");
-  const i = key.indexOf(SLOT_SEP);
-  if(i === -1) return { gid: key, slot: 1 };
-  const base = key.slice(0, i);
-  const num = key.slice(i + SLOT_SEP.length);
-  return (/^\d+$/.test(num) && num.length <= 2) ? { gid: base, slot: parseInt(num, 10) } : { gid: key, slot: 1 };
-}
-function sessionSlot(req){
-  const c = parseCookies(req);
-  const n = parseInt(c[SLOT_COOKIE] || "1", 10);
-  return (n >= 1 && n <= 99) ? n : 1;
-}
-/* append تا با کوکی سشن (setHeader) تداخل نکند */
-function setSlotCookie(res, slot, secure){
-  res.append("Set-Cookie",
-    SLOT_COOKIE + "=" + slot +
-    "; Path=/; SameSite=" + (secure ? "None; Secure" : "Lax") + "; Max-Age=" + Math.floor(30 * 24 * 3600));
-}
-/* اسلات مؤثر: اگر کوکی به اسلات حذف‌شده اشاره کند → اسلات ۱ */
-function effSlot(gid, slot){
-  if(slot > 1 && !fs.existsSync(path.join(USERS_DIR, slotKey(gid, slot)))) return 1;
-  return slot;
-}
 const SESSION_MAX_AGE = 30 * 24 * 3600 * 1000; /* ۳۰ روز */
 
 let SESSION_SECRET = "";
@@ -1673,21 +1657,11 @@ function clearSessionCookie(res){
 }
 
 /* ساخت redirect_uri از روی هاست درخواست (Render همیشه https است) */
-function redirectUri(req){
-  const ext = process.env.RENDER_EXTERNAL_URL;
-  if(ext) return ext.replace(/\/$/, "") + "/api/auth/google/callback";
-  const proto = req.headers["x-forwarded-proto"] || "http";
-  return proto + "://" + req.get("host") + "/api/auth/google/callback";
-}
 
-function base64urlJson(str){
-  try{ return JSON.parse(Buffer.from(str, "base64url").toString("utf8")); }
-  catch(e){ return null; }
-}
 
-function googleOAuthConfigured(){
-  return !!(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET);
-}
+
+
+
 
 /* ==================================================
    USER REGISTRY
@@ -1708,22 +1682,10 @@ function ensureUser(gid, profile, deferSave){
     u.meta.lastSeen = Date.now();
     return u;
   }
-  /* v10.0.0: اسلات‌های دوم به بعد پروفایل را از کاربر پایه به ارث می‌برند */
-  const _ps = parseSlotKey(gid);
-  if(_ps.slot > 1){
-    let prof = users.get(_ps.gid);
-    let pm = prof ? prof.meta : null;
-    if(!pm){
-      try{ pm = JSON.parse(fs.readFileSync(path.join(USERS_DIR, _ps.gid, "meta.json"), "utf8")); }catch(e){ pm = null; }
-    }
-    if(pm) profile = { email: pm.email || "", name: pm.name || "", picture: pm.picture || "" };
-  }
   u = new UserBot(gid, profile || {});
   users.set(gid, u);
   u.meta.lastSeen = Date.now();
-  u.meta.slot = _ps.slot;
-  /* v10.0.0: سیاست ادمین برای همه اسلات‌ها یکی است — کلید = gid پایه */
-  const _adminKey = _ps.gid;
+  const _adminKey = gid;
   /* v9.8.3: کاربر تازه‌وارد سیاست لحظه ثبت را به عنوان وضعیت اختصاصی خودش می‌گیرد؛
      تغییرهای بعدی سیاست سراسری فقط بر کاربرانِ آینده اثر می‌گذارد */
   if(!adminState.users[_adminKey]){
@@ -1774,7 +1736,7 @@ class UserBot {
     };
 
     /* v10.6: کاربر تازه‌کار با قابلیت‌ها خاموش شروع می‌کند؛ خودش روشن می‌کند */
-    this.runtimeConfig = { targetGroups: [], allowedNumbers: [], enabled: false };
+    this.runtimeConfig = { targetGroups: [], allowedNumbers: [], enabled: false, vvEnabled: false }; /* v12.3: همه گزینه‌ها پیش‌فرض خاموش */
     this.receipts = { list: [] };
     this.confirmCfg = {
       enabled: false, /* v10.6: پیش‌فرض خاموش برای کاربر تازه‌کار؛ کاربران قبلی با وضعیت ذخیره‌شده می‌مانند */
@@ -1847,6 +1809,12 @@ class UserBot {
       delete this.runtimeConfig.targetGroupJid;
       delete this.runtimeConfig.targetGroupName;
       this.runtimeConfig.targetGroups = this.runtimeConfig.targetGroups || [];
+      /* v12.3: بازگشت یک‌باره همه گزینه‌ها به پیش‌فرض خاموش (فقط یک بار اجرا می‌شود) */
+      if(this.runtimeConfig.featureDefaultsV !== 3){
+        this.runtimeConfig.vvEnabled = false;
+        this.runtimeConfig.featureDefaultsV = 3;
+        this.saveConfig();
+      }
     }catch(e){ console.error("loadConfig:", e.message); }
   }
 
@@ -1975,6 +1943,7 @@ class UserBot {
       state: this.connectionState, qr: this.currentQR, qrImage: this.currentQRImage, botNumber: this.botNumber,
       groups: this.groupsCache, config: cfg,
       confirm: confirm,
+      features: featureMap(this.gid),
       models: { text: TEXT_MODEL, vision: VISION_MODEL },
       keys: keyManager.power()
     };
@@ -2117,9 +2086,64 @@ class UserBot {
           if(type !== "notify") continue;
 
           /* v10.2: کنترل پلن — پلن منقضی → ربات کاملاً غیرفعال */
-          const baseGid = parseSlotKey(this.gid).gid;
-          const pInfo = planInfo(baseGid);
+          const pInfo = planInfo(this.gid);
           if(pInfo.expired) continue;
+
+          /* v12.2: فرمان .vv — باز کردن عکس/ویدیوی «یک‌بارمصرف» با ریپلای؛ گروه و چت شخصی؛
+             کلید مستقل در تب امکانات + محافظ ۶۰ثانیه‌ای تا صف هرگز قفل نشود */
+          {
+            const rawText = String(msg.message?.conversation || msg.message?.extendedTextMessage?.text || "").trim();
+            if(rawText === ".vv" &&
+               !rJid.endsWith("@broadcast") && !rJid.endsWith("@newsletter")){
+              if(!featureAllowed(this.gid, "vv")) continue; /* بی‌اجازه: سکوت مطلق، مثل اینکه فرمانی نیست */
+              if(this.runtimeConfig.vvEnabled === false) continue;
+              const isGroup = rJid.endsWith("@g.us");
+              let vvOk = true;
+              if(isGroup){
+                if(!this.runtimeConfig.enabled) vvOk = false;
+                else if(!this.runtimeConfig.targetGroups.some(t => t.jid === rJid)) vvOk = false;
+                else if(this.runtimeConfig.allowedNumbers.length > 0){
+                  const sn = (msg.key.participant || rJid).split("@")[0].split(":")[0];
+                  if(!this.runtimeConfig.allowedNumbers.includes(sn)) vvOk = false;
+                }
+              }
+              if(vvOk){
+                this.enqueueTask(async () => {
+                  try{
+                    await Promise.race([
+                      (async () => {
+                        const q = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage || {};
+                        let media = null, kind = null;
+                        for(const w of [q, q.viewOnceMessage, q.viewOnceMessageV2, q.viewOnceMessageV3, q.viewOnceMessageV2Extension]){
+                          if(!w) continue;
+                          for(const k of ["image", "video"]){
+                            /* v12.2: مدیا در wrapper زیر message تودرتو است (رفع باگ اصلی کارنکردن .vv) */
+                            const m = w[k + "Message"] || (w.message && w.message[k + "Message"]);
+                            if(m){ media = m; kind = k; break; }
+                          }
+                          if(media) break;
+                        }
+                        const isVO = !media ? false
+                          : !!(media.viewOnce || media.viewOnceV2 || media.viewOnceV3) || !!(q.viewOnceMessage || q.viewOnceMessageV2 || q.viewOnceMessageV3);
+                        if(!media || !isVO) return; /* بی‌صدا: هیچ پاسخ متنی ارسال نمی‌شود */
+                        const stream = await downloadContentFromMessage(media, kind);
+                        let buffer = Buffer.alloc(0);
+                        for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+                        await sock.sendMessage(rJid,
+                          kind === "image" ? { image: buffer } : { video: buffer },
+                          { quoted: msg });
+                        console.log("👁 [" + this.gid.slice(0, 10) + "] .vv: " + kind + " باز شد");
+                      })(),
+                      new Promise((_, rej) => setTimeout(() => rej(new Error("60s timeout")), 60000))
+                    ]);
+                  }catch(e){
+                    console.error(".vv:", e.message); /* بی‌صدا: خطا فقط در لاگ سرور */
+                  }
+                });
+                continue;
+              }
+            }
+          }
 
           /* جریان واسطه تایید فیش — مستقل از ربات اصلی */
           const hasVerifierTarget = (this.confirmCfg.ownerJid || (this.confirmCfg.verifierGroups || []).length > 0);
@@ -2152,50 +2176,6 @@ class UserBot {
 
           if(this.runtimeConfig.allowedNumbers.length > 0 &&
              !this.runtimeConfig.allowedNumbers.includes(senderNumber)) continue;
-
-          /* v12.1: فرمان .vv — باز کردن عکس/ویدیوی «یک‌بارمصرف» (view once) که روی آن ریپلای شده */
-          {
-            const rawText = String(msg.message?.conversation || msg.message?.extendedTextMessage?.text || "").trim();
-            if(rawText === ".vv"){
-              this.enqueueTask(async () => {
-                try{
-                  const q = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage || {};
-                  let media = null, kind = null;
-                  for(const w of [q, q.viewOnceMessage, q.viewOnceMessageV2, q.viewOnceMessageV3]){
-                    if(!w) continue;
-                    for(const k of ["image", "video"]){
-                      const m = w[k + "Message"];
-                      if(m){ media = m; kind = k; break; }
-                    }
-                    if(media) break;
-                  }
-                  const isVO = !media ? false
-                    : !!(media.viewOnce || media.viewOnceV2 || media.viewOnceV3) || !!(q.viewOnceMessage || q.viewOnceMessageV2 || q.viewOnceMessageV3);
-                  if(!media || !isVO){
-                    await sock.sendMessage(rJid,
-                      { text: "❌ روی یک عکس یا ویدیوی «یک‌بارمصرف» ریپلای کن و بنویس .vv" },
-                      { quoted: msg });
-                    return;
-                  }
-                  const stream = await downloadContentFromMessage(media, kind);
-                  let buffer = Buffer.alloc(0);
-                  for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
-                  await sock.sendMessage(rJid,
-                    kind === "image" ? { image: buffer } : { video: buffer },
-                    { quoted: msg });
-                  console.log("👁 [" + this.gid.slice(0, 10) + "] .vv: " + kind + " باز شد");
-                }catch(e){
-                  console.error(".vv:", e.message);
-                  try{
-                    await sock.sendMessage(rJid,
-                      { text: "❌ باز کردن فایل ممکن نشد؛ ممکن است منقضی شده باشد. دوباره امتحان کن." },
-                      { quoted: msg });
-                  }catch(_){}
-                }
-              });
-              continue;
-            }
-          }
 
           if(msgType !== "image" && msgType !== "pdf") continue;
 
@@ -2515,13 +2495,26 @@ let adminState = { users: {}, defaults: { allowDup: false, allowConfirm: false }
 /* کاربر تازه: هر دو بخش قفل تا مدیر از پنل فعال کند */
 /* v9.8.3: سیاست پیش‌فرض کاربران جدید — از پنل ادمین قابل تنظیم است */
 function adminDefaults(){
-  const d = adminState.defaults || {};
-  return { allowDup: !!d.allowDup, allowConfirm: !!d.allowConfirm };
+  /* سیاست حذف شد — پیش‌فرض: آزاد */
+  return { allowDup: true, allowConfirm: true };
 }
 function adminOverrides(gid){
-  /* v10.0.0: سیاست برای همه شماره‌های یک حساب یکی است */
-  gid = parseSlotKey(gid).gid;
-  return Object.assign(adminDefaults(), (adminState.users && adminState.users[gid]) || {});
+  /* سیاست حذف شد — هر دو قابلیت برای همه کاربران کاملاً آزاد است */
+  return { allowDup: true, allowConfirm: true };
+}
+/* v12.3: دسترسی امکانات هر کاربر — فقط از پنل مدیریت تعیین می‌شود
+   کاربر بدون اجازه: هیچ اثری از امکانات نیست — گزینه مخفی و فرمان کاملاً بی‌صدا */
+const FEATURE_CATALOG = [
+  { id: "vv", name: "باز کردن پیام یک‌بارمصرف (.vv)" }
+];
+function featureAllowed(gid, id){
+  const rec = adminState.users[gid];
+  return !!(rec && rec.features && rec.features[id] === true);
+}
+function featureMap(gid){
+  const o = {};
+  for(const f of FEATURE_CATALOG) o[f.id] = featureAllowed(gid, f.id);
+  return o;
 }
 function loadAdmin(){
   try{
@@ -2569,7 +2562,7 @@ function findPlanRequest(id){
     if(!fs.existsSync(u.planReqFile)) continue;
     u.loadPlanReq();
     const r = (u.planReq || []).find(x => x.id === id);
-    if(r) return { u, req: r, gid: parseSlotKey(key).gid };
+    if(r) return { u, req: r, gid: key };
   }
   return null;
 }
@@ -2579,7 +2572,7 @@ app.use("/api/admin", (req, res, next) => {
   res.set({
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, x-admin-key",
+    "Access-Control-Allow-Headers": "Content-Type, x-admin-key, x-server",
     "Access-Control-Max-Age": "86400",
     "Cache-Control": "no-store"
   });
@@ -2589,6 +2582,100 @@ app.use("/api/admin", (req, res, next) => {
   }
   next();
 });
+
+/* ==================================================
+   v13: چند-سروری (Multi-Server) — رجیستری سرورها
+   سرور ۱ (اصلی) نگهدارنده لیست است؛ پنل‌ها از این لیست
+   برای انتخاب سرور موقع ورود استفاده می‌کنند.
+   servers.json داخل دیتای سرور ذخیره و بکاپ می‌شود.
+   ================================================== */
+const SERVERS_FILE = path.join(DATA_ROOT, "servers.json");
+let serversState = { servers: [] };
+function loadServers(){
+  try{
+    if(fs.existsSync(SERVERS_FILE)){
+      const d = JSON.parse(fs.readFileSync(SERVERS_FILE, "utf8"));
+      serversState = { servers: Array.isArray(d.servers) ? d.servers : [] };
+    }
+  }catch(e){ console.error("loadServers:", e.message); }
+}
+function saveServers(){
+  try{
+    fs.mkdirSync(DATA_ROOT, { recursive: true });
+    fs.writeFileSync(SERVERS_FILE, JSON.stringify(serversState, null, 2));
+  }catch(e){ console.error("saveServers:", e.message); }
+  if(cloudEnabled() && !cloudBlocked) ghPutFile("servers.json", SERVERS_FILE).catch(() => {});
+}
+loadServers();
+function normServerUrl(u){
+  let s = String(u || "").trim();
+  if(s && !/^https?:\/\//i.test(s)) s = "https://" + s;
+  if(s.endsWith("/")) s = s.slice(0, -1);
+  return s;
+}
+function serversPublic(){
+  return { servers: serversState.servers.map(s => ({ id: s.id, name: s.name, url: s.url })) };
+}
+/* عمومی — بدون احراز (برای صفحه ورود کاربران) */
+app.get("/api/servers", (req, res) => res.json(serversPublic()));
+/* مدیریت لیست سرورها — فقط از پنل ادمین (روی سرور اصلی) */
+app.get("/api/admin/servers", (req, res) => res.json(serversPublic()));
+app.post("/api/admin/servers", (req, res) => {
+  const b = req.body || {};
+  const action = String(b.action || "");
+  if(action === "add"){
+    const name = String(b.name || "").trim();
+    const url = normServerUrl(b.url);
+    if(!name) return res.json({ ok: false, error: "نام سرور لازم است" });
+    if(!/^https:\/\/[a-z0-9.-]+/i.test(url)) return res.json({ ok: false, error: "آدرس سرور معتبر نیست (مثال: https://minibot-xyz.onrender.com)" });
+    let id = "s" + (serversState.servers.length + 1);
+    const used = new Set(serversState.servers.map(s => s.id));
+    let n = 1;
+    while(used.has(id)) id = "s" + (++n);
+    /* اگر همین آدرس قبلاً ثبت شده، فقط ویرایشش می‌کنیم */
+    const dup = serversState.servers.find(s => s.url === url);
+    if(dup){
+      dup.name = name;
+      saveServers();
+      return res.json({ ok: true, servers: serversState.servers, note: "این آدرس از قبل ثبت بود؛ نامش به‌روز شد" });
+    }
+    serversState.servers.push({ id, name, url });
+    saveServers();
+    return res.json({ ok: true, servers: serversState.servers });
+  }
+  if(action === "update"){
+    const s = serversState.servers.find(x => x.id === b.id);
+    if(!s) return res.json({ ok: false, error: "سرور پیدا نشد" });
+    if(b.name !== undefined) s.name = String(b.name).trim() || s.name;
+    if(b.url !== undefined){
+      const url = normServerUrl(b.url);
+      if(!/^https:\/\/[a-z0-9.-]+/i.test(url)) return res.json({ ok: false, error: "آدرس معتبر نیست" });
+      s.url = url;
+    }
+    saveServers();
+    return res.json({ ok: true, servers: serversState.servers });
+  }
+  if(action === "remove"){
+    serversState.servers = serversState.servers.filter(x => x.id !== b.id);
+    saveServers();
+    return res.json({ ok: true, servers: serversState.servers });
+  }
+  if(action === "save"){
+    /* کل لیست یک‌جا — جایگزینی امن */
+    if(!Array.isArray(b.servers)) return res.json({ ok: false, error: "لیست نامعتبر" });
+    const clean = [];
+    for(const s of b.servers){
+      const url = normServerUrl(s.url);
+      if(!/^https:\/\/[a-z0-9.-]+/i.test(url)) continue;
+      clean.push({ id: String(s.id || ("s" + (clean.length + 1))), name: String(s.name || "سرور " + (clean.length + 1)).trim(), url });
+    }
+    serversState.servers = clean;
+    saveServers();
+    return res.json({ ok: true, servers: serversState.servers });
+  }
+  return res.json({ ok: false, error: "action نامعتبر" });
+});
+
 app.get("/api/admin/check", (req, res) => res.json({ ok: true }));
 app.get("/api/admin/users", (req, res) => {
   const list = [];
@@ -2599,7 +2686,7 @@ app.get("/api/admin/users", (req, res) => {
     receiptsTotal += rc;
     const ov = adminOverrides(gid);
     list.push({
-      gid, slot: parseSlotKey(gid).slot, email: u.meta.email || "", name: u.meta.name || "", picture: u.meta.picture || "",
+      gid, email: u.meta.email || "", name: u.meta.name || "", picture: u.meta.picture || "",
       connected: u.connectionState === "connected", state: u.connectionState,
       botNumber: u.botNumber || null,
       receipts: rc,
@@ -2607,6 +2694,7 @@ app.get("/api/admin/users", (req, res) => {
       confirmEnabled: !!(u.confirmCfg && u.confirmCfg.enabled),
       allowDup: ov.allowDup, allowConfirm: ov.allowConfirm,
       username: (credentials.users && Object.entries(credentials.users).find(([, c]) => c.gid === gid) || [])[0] || null,
+      features: featureMap(gid),
       lastSeen: u.meta.lastSeen || null, createdAt: u.meta.createdAt || null,
       /* v10.3.1: اطلاعات پلن برای پنل مدیریت جدا */
       planType: planInfo(gid).type,
@@ -2634,6 +2722,7 @@ app.get("/api/admin/user-detail", (req, res) => {
     lastSeen: u.meta.lastSeen || null, createdAt: u.meta.createdAt || null,
     plan: planPublic(gid),
     overrides: adminOverrides(gid),
+    features: featureMap(gid),
     dup: {
       enabled: u.runtimeConfig.enabled,
       groups: u.runtimeConfig.targetGroups || [],
@@ -2711,6 +2800,21 @@ app.post("/api/admin/user-plan", (req, res) => {
   res.json({ ok: true, plan: planPublic(gid) });
 });
 
+/* v12.3: تنظیم دسترسی امکانات هر کاربر — از پنل مدیریت */
+app.post("/api/admin/user-features", (req, res) => {
+  const gid = String((req.body || {}).gid || "");
+  const feats = (req.body && req.body.features) || {};
+  const u = users.get(gid);
+  if(!u) return res.status(404).json({ ok: false, error: "کاربر پیدا نشد" });
+  const rec = adminState.users[gid] = adminState.users[gid] || {};
+  rec.features = {};
+  for(const f of FEATURE_CATALOG) rec.features[f.id] = (feats[f.id] === true || feats[f.id] === 1);
+  saveAdmin();
+  u.broadcastState(); /* پنل کاربر بلافاصله گزینه را نشان/مخفی می‌کند */
+  console.log("🧩 [مدیریت] امکانات «" + (u.meta.name || gid.slice(0, 10)) + "»:", JSON.stringify(rec.features));
+  res.json({ ok: true, features: featureMap(gid) });
+});
+
 /* v9.8.5: ساخت/ویرایش کاربر نام‌کاربری/رمز از پنل مدیریت */
 app.get("/api/admin/credentials", (req, res) => {
   const list = Object.entries(credentials.users).map(([uname, rec]) => ({
@@ -2757,7 +2861,7 @@ app.get("/api/admin/plan-requests", (req, res) => {
     u.loadPlanReq();
     (u.planReq || []).forEach(r => {
       out.push({
-        id: r.id, gid: parseSlotKey(key).gid,
+        id: r.id, gid: key,
         email: u.meta.email || "", name: u.meta.name || "",
         type: r.type, planName: (PLANS[r.type] || {}).name || r.type,
         method: r.method || "hesabpay",
@@ -2803,7 +2907,7 @@ app.post("/api/admin/plan-request/reject", (req, res) => {
   found.req.reason = reason;
   found.req.decidedAt = Date.now();
   found.u.savePlanReq();
-  backupUser(parseSlotKey(found.u.gid).gid, "plan-reject");
+  backupUser(found.u.gid, "plan-reject");
   console.log("❌ درخواست " + id + " رد شد — " + reason);
   res.json({ ok: true });
 });
@@ -2815,7 +2919,7 @@ app.post("/api/admin/plan-request/delete", (req, res) => {
   if(!found) return res.status(404).json({ ok: false, error: "درخواست پیدا نشد" });
   found.u.planReq = (found.u.planReq || []).filter(r => r.id !== id);
   found.u.savePlanReq();
-  backupUser(parseSlotKey(found.u.gid).gid, "plan-req-delete");
+  backupUser(found.u.gid, "plan-req-delete");
   res.json({ ok: true });
 });
 
@@ -2892,101 +2996,18 @@ app.use("/api", (req, res, next) => {
 });
 
 app.use("/api", (req, res, next) => {
-  if(req.path.startsWith("/auth/") || req.path === "/health" || req.path.startsWith("/admin/")) return next();
+  if(req.path.startsWith("/auth/") || req.path === "/health" || req.path.startsWith("/admin/") || req.path.startsWith("/servers")) return next();
   const gid = sessionGid(req);
   if(!gid) return res.status(401).json({ error: "unauthorized" });
-  /* v10.0.0: کاربر فعال = حساب + اسلات (شماره واتساپ انتخابی) */
-  const slot = effSlot(gid, sessionSlot(req));
-  const key = slotKey(gid, slot);
-  /* کوکی امضاشده = خودمان صادرش کرده‌ایم؛ اگر کاربر هنوز ثبت نشده، ساخته می‌شود */
-  let u = getUser(key);
-  if(!u) u = ensureUser(key, {});
+  /* v12.4: هر حساب فقط یک واتساپ دارد */
+  let u = getUser(gid);
+  if(!u) u = ensureUser(gid, {});
   req.user = u;
   req.accountGid = gid;
-  req.slot = slot;
   next();
 });
 
 app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now() }));
-
-/* ---------- GOOGLE OAUTH ---------- */
-app.get("/api/auth/google", (req, res) => {
-  if(!googleOAuthConfigured()){
-    return res.status(500).send("GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET تنظیم نشده است");
-  }
-  const params = new URLSearchParams({
-    client_id: GOOGLE_CLIENT_ID,
-    redirect_uri: redirectUri(req),
-    response_type: "code",
-    scope: "openid email profile",
-    access_type: "online",
-    prompt: "select_account",
-    state: (typeof req.query.next === "string" && /^https?:\/\//.test(req.query.next)) ? req.query.next : ""
-  });
-  res.redirect("https://accounts.google.com/o/oauth2/v2/auth?" + params.toString());
-});
-
-app.get("/api/auth/google/callback", async (req, res) => {
-  try{
-    if(!googleOAuthConfigured()){
-      return res.status(500).send("GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET تنظیم نشده است");
-    }
-    const code = req.query.code;
-    if(!code) return res.redirect("/?auth=error");
-
-    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        code: String(code),
-        client_id: GOOGLE_CLIENT_ID,
-        client_secret: GOOGLE_CLIENT_SECRET,
-        redirect_uri: redirectUri(req),
-        grant_type: "authorization_code"
-      })
-    });
-    if(!tokenRes.ok){
-      console.error("google token:", tokenRes.status, await tokenRes.text().catch(() => ""));
-      return res.redirect("/?auth=error");
-    }
-    const tokens = await tokenRes.json();
-    const idToken = tokens.id_token;
-    if(!idToken) return res.redirect("/?auth=error");
-
-    /* payload توکن (بدون verify امضا — کد مستقیما از گوگل آمده) */
-    const parts = idToken.split(".");
-    if(parts.length < 2) return res.redirect("/?auth=error");
-    const payload = base64urlJson(parts[1]);
-    if(!payload || !payload.sub) return res.redirect("/?auth=error");
-    if(payload.email && payload.email_verified === false) return res.redirect("/?auth=error");
-
-    const gid = String(payload.sub);
-    if(!/^[A-Za-z0-9_\-]{5,}$/.test(gid)) return res.redirect("/?auth=error");
-
-    const profile = {
-      email: payload.email || "",
-      name: payload.name || "",
-      picture: payload.picture || ""
-    };
-    const u = ensureUser(gid, profile);
-    u.loadLocal();
-
-    /* اتصال خودکار به واتساپ — چه نشست قدیمی داشته باشد چه اولین ورودش باشد */
-    if(!u.sock && !u.connecting){
-      if(activeBotCount() < MAX_CONCURRENT_BOTS || fs.existsSync(path.join(u.authDir, "creds.json"))){
-        u.connect().catch(e => console.error("اتصال کاربر پس از ورود:", e.message));
-      }
-    }
-
-    const secure = (req.headers["x-forwarded-proto"] === "https") || !!process.env.RENDER_EXTERNAL_URL;
-    setSessionCookie(res, gid, secure);
-    const back = (typeof req.query.state === "string" && /^https?:\/\//.test(req.query.state)) ? req.query.state : "/?auth=ok";
-    res.redirect(back);
-  }catch(e){
-    console.error("google callback:", e.message);
-    res.redirect("/?auth=error");
-  }
-});
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -3051,43 +3072,7 @@ app.post("/api/profile/username", (req, res) => {
   res.json({ ok: true, username: uname });
 });
 
-/* v9.8.5: ورود با نام کاربری/رمز عبور (بدون گوگل) */
-/* v9.9.4: ثبت‌نام خودِ کاربر از صفحه ورود (پنل مستقل هم پشتیبانی می‌کند) */
-app.post("/api/auth/register", (req, res) => {
-  /* ضد اسپم: حداکثر ۵ ثبت‌نام در ساعت از هر IP */
-  const rip = req.ip || "x";
-  const rl = regThrottle.get(rip) || { n: 0, until: 0 };
-  if(rl.until > Date.now() && rl.n >= 5){
-    return res.status(429).json({ ok: false, error: "ثبت‌نام زیاد — یک ساعت بعد دوباره امتحان کن" });
-  }
-  if(rl.until < Date.now()){ rl.n = 0; rl.until = Date.now() + 3600000; }
-  rl.n++;
-  regThrottle.set(rip, rl);
-  const uname = String((req.body || {}).username || "").trim().toLowerCase();
-  const password = String((req.body || {}).password || "");
-  const name = String((req.body || {}).name || "").trim();
-  if(!/^[a-z0-9_.]{3,24}$/.test(uname)){
-    return res.json({ ok: false, error: "نام کاربری: ۳ تا ۲۴ حرف انگلیسی کوچک، عدد، نقطه یا آندرلاین" });
-  }
-  if(password.length < 4){
-    return res.json({ ok: false, error: "رمز عبور حداقل ۴ کاراکتر باشد" });
-  }
-  if(credentials.users[uname]){
-    return res.json({ ok: false, error: "این نام کاربری قبلاً گرفته شده — یکی دیگر انتخاب کن" });
-  }
-  const salt = crypto.randomBytes(16).toString("hex");
-  const gid = "up_" + uname.replace(/[^a-z0-9_]/g, "") + "_" + crypto.randomBytes(2).toString("hex");
-  credentials.users[uname] = { gid, salt, hash: hashPass(password, salt), name: name || uname, createdAt: Date.now() };
-  saveCredentials();
-  ensureUser(gid, { name: name || uname, email: "" }).loadLocal();
-  console.log("🔑 ثبت‌نام نام کاربری:", uname);
-  const secure = (req.headers["x-forwarded-proto"] === "https") || !!process.env.RENDER_EXTERNAL_URL;
-  setSessionCookie(res, gid, secure);
-  res.json({ ok: true, username: uname });
-});
-
-const regThrottle = new Map();
-
+/* ورود با نام کاربری/رمز — فقط ادمین حساب می‌سازد */
 app.post("/api/auth/login", (req, res) => {
   const uname = String((req.body || {}).username || "").trim().toLowerCase();
   const password = String((req.body || {}).password || "");
@@ -3123,9 +3108,10 @@ app.post("/api/auth/login", (req, res) => {
 
 /* ---------- STATUS / DATA ---------- */
 /* v12.2.6: پنل کاربر روی خود سرور (هم‌دامنه با API — رفع مشکل کوکی iOS برای دسترسی افراد غیر سا‌وری) */
+/* هسته خالص: پنل روی Cloudflare است — ریشه به پنل کاربر می‌رود */
 app.get("/", (req, res) => {
-  try{ res.set("Cache-Control", "no-store"); res.sendFile(path.join(__dirname, "panel.html")); }
-  catch(e){ res.status(500).end(); }
+  res.set("Cache-Control", "no-store");
+  res.redirect("https://web.minibot.online");
 });
 
 
@@ -3137,10 +3123,51 @@ app.get("/api/status", (req, res) => {
   res.json({
     state: u.connectionState, qr: u.currentQR, qrImage: u.currentQRImage, botNumber: u.botNumber,
     groups: u.groupsCache, config: cfg,
+    features: featureMap(u.gid),
     models: { text: TEXT_MODEL, vision: VISION_MODEL },
     keys: keyManager.power(),
     queue: { pending: u.queue.length, busy: u.isProcessing }
   });
+});
+
+/* v12.2.7: اتصال با شماره موبایل (کد اتصال) — بدون QR، الگوی Knight Bot */
+app.post("/api/pair", async (req, res) => {
+  const u = req.user;
+  if(u.connectionState === "connected") return res.status(400).json({ ok: false, error: "واتساپ از قبل متصل است" });
+  let phone = String((req.body || {}).phone || "").replace(/[^0-9]/g, "");
+  if(phone.startsWith("00")) phone = phone.slice(2);
+  if(phone.length < 9 || phone.length > 15) return res.status(400).json({ ok: false, error: "شماره را با کد کشور و کامل وارد کن (مثل 255617029838)" });
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  try{
+    if(!u.sock) u.connect().catch(e => console.error("خطای اتصال:", e.message));
+    let waited = 0;
+    while(waited < 25000 && !(u.sock && u.currentQR) && u.connectionState !== "connected"){ await sleep(500); waited += 500; }
+    if(u.connectionState === "connected") return res.json({ ok: false, error: "واتساپ از قبل متصل است" });
+    if(!u.sock) return res.status(503).json({ ok: false, error: "ربات آماده نشد — چند لحظه بعد دوباره تلاش کن" });
+    waited = 0;
+    while(waited < 15000 && !u.currentQR && u.connectionState !== "connected"){ await sleep(500); waited += 500; }
+    let lastErr = null, code = null;
+    for(let attempt = 1; attempt <= 2; attempt++){
+      try{
+        const raw = await u.sock.requestPairingCode(phone);
+        code = String(raw || "").match(/.{1,4}/g).join("-");
+        console.log("🔑 [" + u.gid.slice(0, 10) + "] کد اتصال برای " + phone + " صادر شد: " + code);
+        break;
+      }catch(e){
+        lastErr = e;
+        console.warn("تلاش " + attempt + " برای کد اتصال ناموفق:", e.message);
+        if(attempt < 2) await sleep(2000);
+      }
+    }
+    if(!code){
+      console.error("خطای نهایی کد اتصال:", lastErr && lastErr.message);
+      return res.status(500).json({ ok: false, error: "دریافت کد ناموفق بود" + (lastErr && lastErr.message ? " (" + lastErr.message + ")" : "") + " — دوباره تلاش کن" });
+    }
+    res.json({ ok: true, code });
+  }catch(e){
+    console.error("خطای کد اتصال:", e.message);
+    res.status(500).json({ ok: false, error: "خطای غیرمنتظره — دوباره تلاش کن" });
+  }
 });
 
 app.get("/api/keys", async (req, res) => {
@@ -3212,7 +3239,7 @@ app.post("/api/select-group", (req, res) => {
     return res.json({ ok: true, selected: false, count: u.runtimeConfig.targetGroups.length });
   }
   /* v10.2: سقف گروه بر اساس پلن */
-  const info = planInfo(parseSlotKey(u.gid).gid);
+  const info = planInfo(u.gid);
   if(info.cfg.maxGroups > 0 && u.runtimeConfig.targetGroups.length >= info.cfg.maxGroups)
     return res.status(403).json({ ok: false, error: "پلن " + info.cfg.name + " اجازه بیشتر از " + toFaDigits(info.cfg.maxGroups) + " گروه نمی‌دهد — ارتقا بده" });
   u.runtimeConfig.targetGroups.push({ jid, name: name || "" });
@@ -3232,7 +3259,7 @@ app.post("/api/select-all-groups", (req, res) => {
   if(!adminOverrides(u.gid).allowDup) return res.status(403).json({ ok: false, error: "بخش فیش تکراری برای شما فعال نیست" });
   let all = (u.groupsCache || []).map(g => ({ jid: g.jid, name: g.name || "" }));
   /* v10.2: سقف گروه بر اساس پلن */
-  const info = planInfo(parseSlotKey(u.gid).gid);
+  const info = planInfo(u.gid);
   if(info.cfg.maxGroups > 0 && all.length > info.cfg.maxGroups) all = all.slice(0, info.cfg.maxGroups);
   u.runtimeConfig.targetGroups = all;
   u.saveConfig(); u.broadcastState();
@@ -3252,16 +3279,25 @@ app.post("/api/toggle", (req, res) => {
   const u = req.user;
   if(!adminOverrides(u.gid).allowDup) return res.status(403).json({ ok: false, error: "بخش فیش تکراری برای شما فعال نیست" });
   const on = !!req.body.enabled;
-  const info = planInfo(parseSlotKey(u.gid).gid);
+  const info = planInfo(u.gid);
   if(on && info.expired) return res.status(403).json({ ok: false, error: "پلن منقضی شده — از تنظیمات پلن را تمدید کن" });
   u.runtimeConfig.enabled = on;
-  /* v10.2: پلن رایگان — روشن کردن یک قابلیت، دیگری را خاموش می‌کند */
+  /* قابلیت‌ها هم‌زمان فعال می‌مانند (bothFeatures) */
   if(on && !info.cfg.bothFeatures && u.confirmCfg.enabled){
     u.confirmCfg.enabled = false;
     u.saveConfirm();
   }
   u.saveConfig(); u.broadcastState();
   res.json({ ok: true });
+});
+
+/* v12.2: کلید مستقل فرمان .vv (تب امکانات) */
+app.post("/api/vv/toggle", (req, res) => {
+  const u = req.user;
+  if(!featureAllowed(u.gid, "vv")) return res.status(403).json({ ok: false }); /* بی‌اجازه: بدون پیام */
+  u.runtimeConfig.vvEnabled = !!req.body.enabled;
+  u.saveConfig(); u.broadcastState();
+  res.json({ ok: true, vvEnabled: u.runtimeConfig.vvEnabled });
 });
 
 app.post("/api/refresh-groups", async (req, res) => {
@@ -3279,10 +3315,10 @@ app.post("/api/confirm/toggle", (req, res) => {
   const u = req.user;
   if(!adminOverrides(u.gid).allowConfirm) return res.status(403).json({ ok: false, error: "بخش فیش به تأیید برای شما فعال نیست" });
   const on = !!req.body.enabled;
-  const info = planInfo(parseSlotKey(u.gid).gid);
+  const info = planInfo(u.gid);
   if(on && info.expired) return res.status(403).json({ ok: false, error: "پلن منقضی شده — از تنظیمات پلن را تمدید کن" });
   u.confirmCfg.enabled = on;
-  /* v10.2: پلن رایگان — روشن کردن تأیید، دریافت فیش را خاموش می‌کند */
+  /* قابلیت‌ها هم‌زمان فعال می‌مانند (bothFeatures) */
   if(on && !info.cfg.bothFeatures && u.runtimeConfig.enabled){
     u.runtimeConfig.enabled = false;
     u.saveConfig();
@@ -3374,59 +3410,9 @@ app.post("/api/confirm/add-contact", (req, res) => {
   res.json({ ok: true, jid });
 });
 
-/* ---------- v10.0.0: چندشماره‌ای (اسلات‌ها) ---------- */
-
-function listSlots(gid){
-  const esc = String(gid).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const rx = new RegExp("^" + esc + SLOT_SEP + "(\\d{1,2})$");
-  const slots = [];
-  const add = (slot) => {
-    const key = slotKey(gid, slot);
-    const u = users.get(key) || null;
-    const hasCreds = fs.existsSync(path.join(USERS_DIR, key, "auth_info", "creds.json"));
-    let label = "";
-    if(u){ label = u.meta.label || ""; }
-    else{
-      try{ label = (JSON.parse(fs.readFileSync(path.join(USERS_DIR, key, "meta.json"), "utf8")) || {}).label || ""; }catch(e){}
-    }
-    slots.push({
-      slot,
-      phone: u ? (u.botNumber || null) : null,
-      state: u ? u.connectionState : "disconnected",
-      hasCreds,
-      label,
-      exists: fs.existsSync(path.join(USERS_DIR, key)) || !!u
-    });
-  };
-  add(1);
-  let max = 1;
-  try{
-    for(const name of fs.readdirSync(USERS_DIR)){
-      const m = name.match(rx);
-      if(m){
-        const n = parseInt(m[1], 10);
-        if(n >= 2 && n <= 99 && !slots.some(s => s.slot === n)){
-          add(n);
-          if(n > max) max = n;
-        }
-      }
-    }
-  }catch(e){}
-  /* اسلات‌های فقط-در-حافظه (تازه ساخته شده و هنوز فایلی ندارد) */
-  for(const [key, u] of users.entries()){
-    const ps = parseSlotKey(key);
-    if(ps.gid === gid && ps.slot >= 2 && !slots.some(s => s.slot === ps.slot)){
-      add(ps.slot);
-      if(ps.slot > max) max = ps.slot;
-    }
-  }
-  slots.sort((a, b) => a.slot - b.slot);
-  return { slots, nextSlot: Math.min(max + 1, 99) };
-}
-
 /* v10.2: پلن اشتراک — مشاهده و فعال‌سازی (فعلاً کلیکی؛ پرداخت واقعی بعداً) */
 app.get("/api/plan", (req, res) => {
-  const gid = parseSlotKey(req.user.gid).gid;
+  const gid = req.user.gid;
   const plans = Object.keys(PLANS).map(k => ({ type: k, name: PLANS[k].name, price: PLANS[k].price, features: PLANS[k].features, paid: true }));
   const info = planInfo(gid);
   info.u.loadPlanReq();
@@ -3446,24 +3432,9 @@ app.get("/api/plan", (req, res) => {
   });
 });
 
-app.post("/api/plan/set", (req, res) => {
-  const gid = parseSlotKey(req.user.gid).gid;
-  const type = String((req.body || {}).type || "");
-  if(!PLANS[type]) return res.status(400).json({ ok: false, error: "پلن نامعتبر است" });
-  if(type !== "free"){
-    return res.status(403).json({ ok: false, error: "پلن‌های پولی فقط بعد از پرداخت فعال می‌شوند — از دکمه «خرید» اقدام کن" });
-  }
-  const info = planInfo(gid);
-  const now = Date.now();
-  info.u.meta.plan = { type, at: now, expires: now + PLANS[type].days * 86400000 };
-  info.u.saveMeta();
-  console.log("💳 پلن " + PLANS[type].name + " فعال شد — " + gid.slice(0, 12));
-  res.json({ ok: true, plan: planPublic(gid) });
-});
-
 /* v10.3: ارسال درخواست خرید پلن پولی + عکس رسید حسابپی */
 app.post("/api/plan/request", (req, res) => {
-  const gid = parseSlotKey(req.user.gid).gid;
+  const gid = req.user.gid;
   const type = String((req.body || {}).type || "");
   const method = (req.body || {}).method === "autompay" ? "autompay" : "hesabpay";
   const note = String((req.body || {}).note || "").trim().slice(0, 300);
@@ -3488,101 +3459,6 @@ app.post("/api/plan/request", (req, res) => {
   backupUser(gid, "plan-request");
   console.log("💳 درخواست پلن " + PLANS[type].name + " از " + gid.slice(0, 12) + " — در انتظار تأیید");
   res.json({ ok: true, request: { id: entry.id, type: entry.type, status: "pending", at: entry.at } });
-});
-
-app.get("/api/slots", (req, res) => {
-  const gid = parseSlotKey(req.user.gid).gid;
-  res.json(Object.assign({ ok: true, active: req.slot || 1 }, listSlots(gid)));
-});
-
-/* سوییچ بین شماره‌ها — کوکی اسلات عوض می‌شود، همه APIها از این پس مال شماره جدید‌اند */
-app.post("/api/slot", (req, res) => {
-  const gid = parseSlotKey(req.user.gid).gid;
-  const slot = parseInt((req.body || {}).slot, 10);
-  if(!(slot >= 1) || slot > 99) return res.status(400).json({ ok: false, error: "حساب نامعتبر است" });
-  if(slot > 1 && !fs.existsSync(path.join(USERS_DIR, slotKey(gid, slot)))){
-    return res.status(404).json({ ok: false, error: "این حساب وجود ندارد" });
-  }
-  const secure = (req.headers["x-forwarded-proto"] === "https") || !!process.env.RENDER_EXTERNAL_URL;
-  setSlotCookie(res, slot, secure);
-  res.json({ ok: true, slot });
-});
-
-/* افزودن شماره جدید — اسلات بعدی ساخته و فعال می‌شود؛ QR از همان جریان همیشگی می‌آید */
-app.post("/api/slot/add", (req, res) => {
-  const gid = parseSlotKey(req.user.gid).gid;
-  const info = planInfo(gid);
-  if(info.expired) return res.status(403).json({ ok: false, error: "پلن منقضی شده — اول از تنظیمات پلن را تمدید کن" });
-  const cur = listSlots(gid).slots.filter(s => s.exists).length;
-  if(cur >= info.cfg.maxSlots) return res.status(403).json({ ok: false, error: "پلن " + info.cfg.name + " اجازه بیشتر از " + toFaDigits(info.cfg.maxSlots) + " حساب نمی‌دهد — از تنظیمات ارتقا بده" });
-  const { nextSlot } = listSlots(gid);
-  if(nextSlot >= 99) return res.status(400).json({ ok: false, error: "حداکثر تعداد حساب رسیده است" });
-  const key = slotKey(gid, nextSlot);
-  const u = ensureUser(key, {});
-  u.loadLocal();
-  const secure = (req.headers["x-forwarded-proto"] === "https") || !!process.env.RENDER_EXTERNAL_URL;
-  setSlotCookie(res, nextSlot, secure);
-  saveUserIndex();
-  console.log("📱 حساب جدید (اسلات " + nextSlot + ") برای " + gid.slice(0, 12));
-  res.json({ ok: true, slot: nextSlot });
-});
-
-/* حذف شماره (فقط اسلات‌های دوم به بعد) */
-app.post("/api/slot/remove", async (req, res) => {
-  const gid = parseSlotKey(req.user.gid).gid;
-  const slot = parseInt((req.body || {}).slot, 10);
-  if(!(slot >= 1) || slot > 99) return res.status(400).json({ ok: false, error: "حساب نامعتبر است" });
-  const key = slotKey(gid, slot);
-  const u = users.get(key);
-  try{
-    if(u){
-      if(u.sock){ try{ await u.sock.logout(); }catch(e){} try{ u.sock.end(undefined); }catch(e){} }
-      u.sock = null;
-      users.delete(key);
-    }
-  }catch(e){}
-  if(slot === 1){
-    /* v10.1: حساب اصلی — پروفایل می‌ماند، دیتای واتساپ کامل پاک می‌شود */
-    const _prof = { email: (u && u.meta.email) || "", name: (u && u.meta.name) || "", picture: (u && u.meta.picture) || "" };
-    try{ fs.rmSync(path.join(USERS_DIR, key, "auth_info"), { recursive: true, force: true }); }catch(e){}
-    for(const f of ["receipts.json", "config.json", "confirm.json"]){
-      try{ fs.rmSync(path.join(USERS_DIR, key, f), { force: true }); }catch(e){}
-    }
-    /* کاربرِ خالی بازسازی شود تا سشن پنل سالم بماند */
-    const nu = ensureUser(key, _prof);
-    delete nu.meta.label;
-    nu.saveMeta();
-    nu.loadLocal();
-  }else{
-    try{ fs.rmSync(path.join(USERS_DIR, key), { recursive: true, force: true }); }catch(e){}
-  }
-  /* sha cache این اسلات باطل شود */
-  for(const k of pushedShaCache.keys()){
-    if(k.startsWith("users/" + key + "/")) pushedShaCache.delete(k);
-  }
-  const secure = (req.headers["x-forwarded-proto"] === "https") || !!process.env.RENDER_EXTERNAL_URL;
-  if((req.slot || 1) === slot){
-    const rem = listSlots(gid).slots;
-    setSlotCookie(res, rem.length ? rem[0].slot : 1, secure);
-  }
-  saveUserIndex();
-  console.log("🗑️ حساب (اسلات " + slot + ") حذف شد — " + gid.slice(0, 12));
-  res.json({ ok: true });
-});
-
-/* v10.1: ویرایش نام (برچسب) حساب */
-app.post("/api/slot/rename", (req, res) => {
-  const gid = parseSlotKey(req.user.gid).gid;
-  const slot = parseInt((req.body || {}).slot, 10);
-  const label = String((req.body || {}).label || "").trim().slice(0, 30);
-  if(!(slot >= 1) || slot > 99) return res.status(400).json({ ok: false, error: "حساب نامعتبر است" });
-  const key = slotKey(gid, slot);
-  if(!fs.existsSync(path.join(USERS_DIR, key))) return res.status(404).json({ ok: false, error: "این حساب وجود ندارد" });
-  let u = users.get(key);
-  if(!u) u = ensureUser(key, {});
-  u.meta.label = label || "";
-  u.saveMeta();
-  res.json({ ok: true });
 });
 
 /* ---------- WHATSAPP CONNECTION ---------- */
@@ -3622,8 +3498,7 @@ function heartbeat(){
 wss.on("connection", (ws, req) => {
   try{
     const gid = sessionGid(req);
-    /* v10.0.0: جریان وضعیت مال اسلات فعال است */
-    const u = gid ? getUser(slotKey(gid, effSlot(gid, sessionSlot(req)))) : null;
+    const u = gid ? getUser(gid) : null;
     if(!u){
       ws.close(4001, "unauthorized");
       return;
@@ -3676,7 +3551,6 @@ setInterval(() => {
     console.log("");
     console.log("🌐 پنل وب: http://localhost:" + PORT);
     console.log("🤖 نسخه چندکاربره v10.0.0 — چندحسابی");
-    console.log("🔑 OAuth گوگل:", googleOAuthConfigured() ? "فعال" : "❌ تنظیم نشده");
     console.log("💾 حداکثر بات هم‌زمان:", MAX_CONCURRENT_BOTS);
     console.log("🎯 تشخیص تکراری سخت‌گیرانه (Strict)");
     console.log("📅 فرمت تاریخ: 2026/09/15 10:14 PM");
