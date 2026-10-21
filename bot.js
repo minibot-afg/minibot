@@ -2988,7 +2988,7 @@ app.use("/api", (req, res, next) => {
       "Access-Control-Allow-Origin": o,
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, x-admin-key",
+      "Access-Control-Allow-Headers": "Content-Type, x-admin-key, x-server",
       "Vary": "Origin"
     });
   }
