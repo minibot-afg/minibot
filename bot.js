@@ -2638,9 +2638,9 @@ function serversPublic(){
   return { servers: serversState.servers.map(s => ({ id: s.id, name: s.name, url: s.url })) };
 }
 /* عمومی — بدون احراز (برای صفحه ورود کاربران) */
-app.get("/api/servers", (req, res) => res.json(serversPublic()));
+app.get("/api/servers", (req, res) => { res.set("Cache-Control", "no-store"); res.json(serversPublic()); });
 /* مدیریت لیست سرورها — فقط از پنل ادمین (روی سرور اصلی) */
-app.get("/api/admin/servers", (req, res) => res.json(serversPublic()));
+app.get("/api/admin/servers", (req, res) => { res.set("Cache-Control", "no-store"); res.json(serversPublic()); });
 app.post("/api/admin/servers", (req, res) => {
   const b = req.body || {};
   const action = String(b.action || "");
