@@ -2086,7 +2086,8 @@ class UserBot {
           if(type !== "notify") continue;
 
           /* v10.2: کنترل پلن — پلن منقضی → ربات کاملاً غیرفعال */
-          const pInfo = planInfo(this.gid);
+          const baseGid = this.gid; /* رفع باگ: baseGid تعریف نشده بود و پردازش هر پیام تصویری خطا می‌داد */
+          const pInfo = planInfo(baseGid);
           if(pInfo.expired) continue;
 
           /* v12.2: فرمان .vv — باز کردن عکس/ویدیوی «یک‌بارمصرف» با ریپلای؛ گروه و چت شخصی؛
