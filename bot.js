@@ -3157,7 +3157,7 @@ app.post("/api/pair", async (req, res) => {
   if(u.connectionState === "connected") return res.status(400).json({ ok: false, error: "واتساپ از قبل متصل است" });
   let phone = String((req.body || {}).phone || "").replace(/[^0-9]/g, "");
   if(phone.startsWith("00")) phone = phone.slice(2);
-  if(phone.length < 9 || phone.length > 15) return res.status(400).json({ ok: false, error: "شماره را با کد کشور و کامل وارد کن (مثل 255617029838)" });
+  if(phone.length < 9 || phone.length > 15) return res.status(400).json({ ok: false, error: "شماره را با کد کشور و کامل وارد کن (مثل 93745872028)" });
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   try{
     if(!u.sock) u.connect().catch(e => console.error("خطای اتصال:", e.message));
