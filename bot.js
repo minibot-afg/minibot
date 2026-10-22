@@ -1267,6 +1267,20 @@ async function ghGetFile(remotePath, localFile){
 let backupBusy = false;
 const lastBackupReqByUser = new Map();
 
+/* v10.7: نقشه sha فایل‌های ابری با یک درخواست سبک — جلوگیری از پوش مجدد فایل‌های تغییرنکرده */
+async function ghRemoteTreeSha(){
+  try{
+    const branch = await ghBranch();
+    const r = await ghApi("GET", "/repos/" + GH_REPO + "/git/trees/" + branch + "?recursive=1");
+    if(!r.ok) return null;
+    const j = await r.json();
+    if(j.truncated) return null;
+    const m = new Map();
+    for(const t of (j.tree || [])) if(t.type === "blob") m.set(t.path, t.sha);
+    return m;
+  }catch(e){ return null; }
+}
+
 async function backupUser(gid, reason){
   if(!cloudEnabled() || cloudBlocked || backupBusy || ghRateLimited()) return;
   const u = users.get(gid);
@@ -1277,6 +1291,13 @@ async function backupUser(gid, reason){
     const files = [];
     if(fs.existsSync(u.metaFile)) files.push([remote("meta.json"), u.metaFile]);
     if(fs.existsSync(u.receiptsFile)) files.push([remote("receipts.json"), u.receiptsFile]);
+    /* v10.7: فیش‌های روزانه */
+    if(fs.existsSync(u.receiptsDir)){
+      fs.readdirSync(u.receiptsDir).forEach(f => {
+        const p = path.join(u.receiptsDir, f);
+        if(fs.statSync(p).isFile() && /^\d{4}-\d{2}-\d{2}\.json$/.test(f)) files.push([remote("receipts/" + f), p]);
+      });
+    }
     if(fs.existsSync(u.configFile)) files.push([remote("config.json"), u.configFile]);
     if(fs.existsSync(u.confirmFile)) files.push([remote("confirm.json"), u.confirmFile]);
     if(fs.existsSync(u.planReqFile)) files.push([remote("plan-req.json"), u.planReqFile]);
@@ -1288,10 +1309,16 @@ async function backupUser(gid, reason){
     }
     /* v9.9.3: همه فایل‌های تغییرکرده با Git Tree API در چند درخواست پوش می‌شوند */
     const changed = [];
+    /* v10.7: نقشه sha ابری — فایل‌های تغییرنکرده (مثل آرشیو بزرگ) پس از ری‌استارت دوباره پوش نمی‌شوند */
+    const remoteTree = await ghRemoteTreeSha();
     for(const pair of files){
       let localSha;
       try{ localSha = blobSha(pair[1]); }catch(e){ continue; }
       if(pushedShaCache.get(ghRemoteKey(pair[0], pair[1])) === localSha) continue;
+      if(remoteTree && remoteTree.get(pair[0]) === localSha){
+        pushedShaCache.set(ghRemoteKey(pair[0], pair[1]), localSha);
+        continue;
+      }
       changed.push(pair);
     }
     if(!changed.length){
@@ -1426,6 +1453,25 @@ async function restoreAllFromGithub(){
             console.log("⚠️ پروفایل ابری یافت نشد [" + gid.slice(0, 10) + "] — ذخیره خالی انجام نمی‌شود");
           }
           take("users/" + gid + "/receipts.json", u.receiptsFile);
+          /* v10.7: فیش‌های روزانه — کل پوشه یکجا */
+          const srcRc = path.join(cloudDir, "users", gid, "receipts");
+          if(fs.existsSync(srcRc)){
+            fs.mkdirSync(u.receiptsDir, { recursive: true });
+            let nrc = 0;
+            for(const f of fs.readdirSync(srcRc)){
+              try{
+                const realName = f.replace(/\.b64$/, "");
+                const lp = path.join(u.receiptsDir, realName);
+                if(/\.json$/.test(realName) && (!fs.existsSync(lp) || fs.statSync(lp).size === 0)){
+                  if(/\.b64$/.test(f)) fs.writeFileSync(lp, Buffer.from(fs.readFileSync(path.join(srcRc, f), "utf8").trim(), "base64"));
+                  else fs.copyFileSync(path.join(srcRc, f), lp);
+                  try{ pushedShaCache.set(ghRemoteKey("users/" + gid + "/receipts/" + realName, lp), blobSha(lp)); }catch(e){}
+                  nrc++;
+                }
+              }catch(e){}
+            }
+            if(nrc) console.log("☁️ فیش روزانه [" + gid.slice(0, 10) + "]: " + nrc + " فایل");
+          }
           take("users/" + gid + "/config.json", u.configFile);
           take("users/" + gid + "/confirm.json", u.confirmFile);
           take("users/" + gid + "/plan-req.json", u.planReqFile);
@@ -1458,6 +1504,20 @@ async function restoreAllFromGithub(){
             if(!okMeta) console.log("⚠️ پروفایل ابری یافت نشد [" + gid.slice(0, 10) + "] — ذخیره خالی انجام نمی‌شود");
           }
           if(!fs.existsSync(u.receiptsFile)) await ghGetFile("users/" + gid + "/receipts.json", u.receiptsFile);
+          /* v10.7: فیش‌های روزانه — فایل‌به‌فایل */
+          try{
+            const rt = await ghApi("GET", "/repos/" + GH_REPO + "/contents/users/" + gid + "/receipts");
+            if(rt.ok){
+              const dayList = await rt.json();
+              fs.mkdirSync(u.receiptsDir, { recursive: true });
+              for(const f of (Array.isArray(dayList) ? dayList : [])){
+                if(f && f.name && /\.json$/.test(f.name)){
+                  const lp = path.join(u.receiptsDir, f.name);
+                  if(!fs.existsSync(lp) || fs.statSync(lp).size === 0) await ghGetFile("users/" + gid + "/receipts/" + f.name, lp);
+                }
+              }
+            }
+          }catch(e){}
           if(!fs.existsSync(u.configFile)) await ghGetFile("users/" + gid + "/config.json", u.configFile);
           if(!fs.existsSync(u.confirmFile)) await ghGetFile("users/" + gid + "/confirm.json", u.confirmFile);
           if(!fs.existsSync(u.planReqFile)) await ghGetFile("users/" + gid + "/plan-req.json", u.planReqFile);
@@ -1510,7 +1570,7 @@ function startCloudTasks(){
       }
     }
     for(const gid of users.keys()) backupUser(gid, "خودکار");
-  }, 15 * 60 * 1000);
+  }, 60 * 60 * 1000); /* v10.7: چرخه‌ی بکاپ ساعتی */
   const extUrl = process.env.RENDER_EXTERNAL_URL;
   if(extUrl){
     setInterval(() => { fetch(extUrl + "/api/health").catch(() => {}); }, 10 * 60 * 1000);
@@ -1743,6 +1803,7 @@ class UserBot {
     this.metaFile = path.join(this.dir, "meta.json");
     this.configFile = path.join(this.dir, "config.json");
     this.receiptsFile = path.join(this.dir, "receipts.json");
+    this.receiptsDir = path.join(this.dir, "receipts"); /* v10.7: فیش‌های روزانه */
     this.confirmFile = path.join(this.dir, "confirm.json");
     this.planReqFile = path.join(this.dir, "plan-req.json");
 
@@ -1758,6 +1819,8 @@ class UserBot {
     /* v10.6: کاربر تازه‌کار با قابلیت‌ها خاموش شروع می‌کند؛ خودش روشن می‌کند */
     this.runtimeConfig = { targetGroups: [], allowedNumbers: [], enabled: false, vvEnabled: false }; /* v12.3: همه گزینه‌ها پیش‌فرض خاموش */
     this.receipts = { list: [] };
+    this.receiptsArchive = []; /* v10.7: آرشیو قدیمی receipts.json — فقط‌خواندنی */
+    this.receiptsDayFiles = new Map(); /* v10.7: روز → آرایه فیش‌ها */
     this.confirmCfg = {
       enabled: false, /* v10.6: پیش‌فرض خاموش برای کاربر تازه‌کار؛ کاربران قبلی با وضعیت ذخیره‌شده می‌مانند */
       ownerJid: null,
@@ -1844,25 +1907,65 @@ class UserBot {
   }
 
   loadReceipts(){
+    /* v10.7: آرشیو قدیمی (receipts.json) فقط خوانده می‌شود — دیگر بازنویسی نمی‌شود */
     try{
+      this.receiptsArchive = [];
+      this.receiptsDayFiles = new Map();
       if(fs.existsSync(this.receiptsFile)){
         const raw = fs.readFileSync(this.receiptsFile, "utf8").trim();
-        if(!raw){ this.receipts = { list: [] }; this.saveReceipts(); return; }
-        const data = JSON.parse(raw);
-        this.receipts = { list: [], ...data };
-        console.log("💾 [" + this.gid.slice(0, 10) + "]", this.receipts.list.length, "فیش بارگذاری شد");
+        if(raw){
+          const data = JSON.parse(raw);
+          this.receiptsArchive = Array.isArray(data.list) ? data.list : [];
+        }
       }
+      if(fs.existsSync(this.receiptsDir)){
+        const days = fs.readdirSync(this.receiptsDir).filter(f => /^\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort();
+        for(const f of days){
+          try{
+            const d = JSON.parse(fs.readFileSync(path.join(this.receiptsDir, f), "utf8"));
+            if(Array.isArray(d.list)) this.receiptsDayFiles.set(f.replace(/\.json$/, ""), d.list.slice());
+          }catch(e){ console.error("loadDayReceipts " + f + ":", e.message); }
+        }
+      }
+      const daily = Array.from(this.receiptsDayFiles.values()).reduce((a, b) => a.concat(b), []);
+      this.receipts = { list: this.receiptsArchive.concat(daily).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0)) };
+      console.log("💾 [" + this.gid.slice(0, 10) + "]", this.receipts.list.length, "فیش بارگذاری شد (آرشیو: " + this.receiptsArchive.length + "، روزانه: " + daily.length + ")");
     }catch(e){
       console.error("loadReceipts:", e.message);
+      this.receiptsArchive = [];
+      this.receiptsDayFiles = new Map();
       this.receipts = { list: [] };
-      this.saveReceipts();
     }
   }
 
-  saveReceipts(){
-    try{ fs.writeFileSync(this.receiptsFile, JSON.stringify(this.receipts, null, 2)); }
-    catch(e){ console.error("saveReceipts:", e.message); }
-    scheduleBackup(this.gid);
+  saveReceipts(changed){
+    /* v10.7: هر فیش فقط در فایل روزانه‌ی خودش ثبت می‌شود — آرشیو قدیمی دست نمی‌خورد.
+       بکاپ ابری فیش‌ها را چرخه‌ی ساعتی پوش می‌کند (scheduleBackup دیگر صدا زده نمی‌شود). */
+    try{
+      if(changed && changed.timestamp){
+        const day = new Date(changed.timestamp).toISOString().slice(0, 10);
+        let arr = this.receiptsDayFiles.get(day);
+        if(!arr){ arr = []; this.receiptsDayFiles.set(day, arr); }
+        if(!arr.some(r => r.id === changed.id)) arr.push(changed);
+        fs.mkdirSync(this.receiptsDir, { recursive: true });
+        fs.writeFileSync(path.join(this.receiptsDir, day + ".json"), JSON.stringify({ list: arr }, null, 2));
+      }else{
+        /* حذف/پاک‌سازی: فایل‌های روزانه با فهرست فعلی بازسازی می‌شوند (اقدام نادر ادمین) */
+        const live = new Set(this.receipts.list.map(r => r.id));
+        for(const [day, arr] of Array.from(this.receiptsDayFiles)){
+          const keep = arr.filter(r => live.has(r.id));
+          if(keep.length !== arr.length){
+            this.receiptsDayFiles.set(day, keep);
+            fs.writeFileSync(path.join(this.receiptsDir, day + ".json"), JSON.stringify({ list: keep }, null, 2));
+          }
+        }
+        const keepArchive = this.receiptsArchive.filter(r => live.has(r.id));
+        if(keepArchive.length !== this.receiptsArchive.length){
+          this.receiptsArchive = keepArchive;
+          fs.writeFileSync(this.receiptsFile, JSON.stringify({ list: keepArchive }, null, 2));
+        }
+      }
+    }catch(e){ console.error("saveReceipts:", e.message); }
   }
 
   getReceiptsForPanel(){
@@ -2287,7 +2390,7 @@ class UserBot {
     const id = "rc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
     const record = { id, data: info, sender: senderNumber, timestamp: Date.now(), source, msgKey: msgKey || null };
     this.receipts.list.push(record);
-    this.saveReceipts();
+    this.saveReceipts(record);
     this.broadcast({ type: "receipts", receipts: this.getReceiptsForPanel() });
     console.log("✅ فیش جدید ذخیره شد:", id);
     return { status: "saved", id };
@@ -3030,7 +3133,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "10.7" }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
