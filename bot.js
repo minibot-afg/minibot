@@ -2634,13 +2634,14 @@ function normServerUrl(u){
   if(s.endsWith("/")) s = s.slice(0, -1);
   return s;
 }
-function serversPublic(){
-  return { servers: serversState.servers.map(s => ({ id: s.id, name: s.name, url: s.url })) };
+function serversPublic(withNotes){
+  /* عمومی: فقط id/name/url — یادداشت فقط برای پنل ادمین */
+  return { servers: serversState.servers.map(s => ({ id: s.id, name: s.name, url: s.url, ...(withNotes ? { note: String(s.note || "") } : {}) })) };
 }
 /* عمومی — بدون احراز (برای صفحه ورود کاربران) */
 app.get("/api/servers", (req, res) => { res.set("Cache-Control", "no-store"); res.json(serversPublic()); });
 /* مدیریت لیست سرورها — فقط از پنل ادمین (روی سرور اصلی) */
-app.get("/api/admin/servers", (req, res) => { res.set("Cache-Control", "no-store"); res.json(serversPublic()); });
+app.get("/api/admin/servers", (req, res) => { res.set("Cache-Control", "no-store"); res.json(serversPublic(true)); });
 app.post("/api/admin/servers", (req, res) => {
   const b = req.body || {};
   const action = String(b.action || "");
@@ -2660,7 +2661,7 @@ app.post("/api/admin/servers", (req, res) => {
       saveServers();
       return res.json({ ok: true, servers: serversState.servers, note: "این آدرس از قبل ثبت بود؛ نامش به‌روز شد" });
     }
-    serversState.servers.push({ id, name, url });
+    serversState.servers.push({ id, name, url, note: "" });
     saveServers();
     return res.json({ ok: true, servers: serversState.servers });
   }
@@ -2668,6 +2669,7 @@ app.post("/api/admin/servers", (req, res) => {
     const s = serversState.servers.find(x => x.id === b.id);
     if(!s) return res.json({ ok: false, error: "سرور پیدا نشد" });
     if(b.name !== undefined) s.name = String(b.name).trim() || s.name;
+    if(b.note !== undefined) s.note = String(b.note).slice(0, 500);
     if(b.url !== undefined){
       const url = normServerUrl(b.url);
       if(!/^https:\/\/[a-z0-9.-]+/i.test(url)) return res.json({ ok: false, error: "آدرس معتبر نیست" });
@@ -2688,7 +2690,7 @@ app.post("/api/admin/servers", (req, res) => {
     for(const s of b.servers){
       const url = normServerUrl(s.url);
       if(!/^https:\/\/[a-z0-9.-]+/i.test(url)) continue;
-      clean.push({ id: String(s.id || ("s" + (clean.length + 1))), name: String(s.name || "سرور " + (clean.length + 1)).trim(), url });
+      clean.push({ id: String(s.id || ("s" + (clean.length + 1))), name: String(s.name || "سرور " + (clean.length + 1)).trim(), url, note: String(s.note || "").slice(0, 500) });
     }
     serversState.servers = clean;
     saveServers();
