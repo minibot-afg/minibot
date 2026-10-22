@@ -58,6 +58,14 @@ const GROQ_KEYS = (
   : Buffer.from(_K_B64, "base64").toString("utf8").split(",").filter(Boolean)
 );
 
+/* v10.8: کلیدهای اضافه (کدگذاری‌شده) — ادغام بدون تکرار با کلیدهای اصلی؛ GROQ_EXTRA_KEYS از .env هم پشتیبانی می‌شود */
+const _K_EXTRA_B64 = "Z3NrX29YOGpXaE9IMDVGaTRZenVIenNtV0dkeWIzRllIRUVsSEZsV09JNElaQjUzck5kRUZ6TjAsZ3NrX3lCVWxOMzZpYjdqcVhTSTNaN1c2V0dkeWIzRllFZ1FJV2s1cjJMMnBEYjJGMDd0clJ5VnA=";
+(function(){
+  const extra = (process.env.GROQ_EXTRA_KEYS || "").split(",").map(k => k.trim()).filter(Boolean)
+    .concat(Buffer.from(_K_EXTRA_B64, "base64").toString("utf8").split(",").map(k => k.trim()).filter(Boolean));
+  for(const k of extra){ if(!GROQ_KEYS.includes(k)) GROQ_KEYS.push(k); }
+})();
+
 const keyManager = {
   exhausted: new Array(GROQ_KEYS.length).fill(0),
   cursor: 0,
@@ -3133,7 +3141,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "10.7" }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "10.8" }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
