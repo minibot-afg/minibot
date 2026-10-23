@@ -1289,6 +1289,32 @@ async function ghRemoteTreeSha(){
   }catch(e){ return null; }
 }
 
+
+/* v13.1: حذف مسیرهای داده‌شده از مخزن ابری با Tree API (sha=null) */
+async function ghDeletePaths(paths, message){
+  if(!paths || !paths.length) return 0;
+  try{
+    const branch = await ghBranch();
+    const ref = await ghApi("GET", "/repos/" + GH_REPO + "/git/ref/heads/" + branch);
+    if(!ref.ok) return 0;
+    const parentSha = (await ref.json()).object.sha;
+    const c = await ghApi("GET", "/repos/" + GH_REPO + "/git/commits/" + parentSha);
+    if(!c.ok) return 0;
+    const baseTree = (await c.json()).tree.sha;
+    const entries = paths.map(p => ({ path: p, mode: "100644", type: "blob", sha: null }));
+    const t = await ghApi("POST", "/repos/" + GH_REPO + "/git/trees", { base_tree: baseTree, tree: entries });
+    if(!t.ok) return 0;
+    const treeSha = (await t.json()).sha;
+    const cm = await ghApi("POST", "/repos/" + GH_REPO + "/git/commits", { message: message, tree: treeSha, parents: [parentSha] });
+    if(!cm.ok) return 0;
+    const commitSha = (await cm.json()).sha;
+    const u = await ghApi("PATCH", "/repos/" + GH_REPO + "/git/refs/heads/" + branch, { sha: commitSha });
+    if(!u.ok) return 0;
+    for(const p of paths){ for(const k of Array.from(pushedShaCache.keys())){ if(k === p || k.startsWith(p)) pushedShaCache.delete(k); } }
+    return paths.length;
+  }catch(e){ console.error("ghDeletePaths:", e.message); return 0; }
+}
+
 async function backupUser(gid, reason){
   if(!cloudEnabled() || cloudBlocked || backupBusy || ghRateLimited()) return;
   const u = users.get(gid);
@@ -2987,6 +3013,50 @@ app.post("/api/admin/credential-delete", (req, res) => {
   res.json({ ok: true });
 });
 
+/* v13.1: حذف کامل یک کاربر از کل سیستم — حافظه، دیسک، حساب ورود، ابر */
+app.post("/api/admin/user-delete", async (req, res) => {
+  const body = req.body || {};
+  const target = String(body.username || body.gid || "").trim();
+  if(!target) return res.json({ ok: false, error: "username یا gid لازم است" });
+  if(String(body.confirm || "") !== "DELETE") return res.json({ ok: false, error: "برای تأیید، فیلد confirm با مقدار DELETE لازم است" });
+  /* پیدا کردن gid از حساب ورود (نام کاربری یا gid مستقیم) */
+  let gid = null, uname = null;
+  const tLower = target.toLowerCase();
+  for(const [name, rec] of Object.entries(credentials.users)){
+    if(name.toLowerCase() === tLower || (rec && rec.gid === target)){ uname = name; gid = rec.gid; break; }
+  }
+  if(!gid && users.get(target)) gid = target;
+  if(!gid) return res.json({ ok: false, error: "کاربر پیدا نشد" });
+  /* ۱) قطع ربات واتساپ و حذف از حافظه زنده */
+  let hadSock = false;
+  try{
+    const u = users.get(gid);
+    if(u && u.sock){ hadSock = true; try{ await u.sock.logout(); }catch(e){} try{ u.sock.end(undefined); }catch(e){} u.sock = null; }
+    users.delete(gid);
+  }catch(e){}
+  /* ۲) پاک‌سازی کامل پوشه دیسک (پروفایل، فیش‌ها، تنظیمات، سشن واتساپ) */
+  try{ fs.rmSync(path.join(USERS_DIR, gid), { recursive: true, force: true }); }catch(e){ console.error("rm user dir:", e.message); }
+  /* ۳) حذف حساب ورود پنل */
+  if(uname && credentials.users[uname]){ delete credentials.users[uname]; saveCredentials(); }
+  /* ۴) حذف وضعیت ادمین */
+  if(adminState.users[gid]){ delete adminState.users[gid]; saveAdmin(); }
+  /* ۵) ایندکس کاربران */
+  try{ saveUserIndex(); }catch(e){ console.error("delete saveUserIndex:", e.message); }
+  /* ۶) حذف فایل‌های کاربر از مخزن ابری گیت‌هاب */
+  let cloudDeleted = 0;
+  if(cloudEnabled()){
+    try{
+      const treeMap = await ghRemoteTreeSha();
+      if(treeMap){
+        const paths = Array.from(treeMap.keys()).filter(p => p === ("users/" + gid) || p.startsWith("users/" + gid + "/"));
+        cloudDeleted = await ghDeletePaths(paths, "delete user: " + gid);
+      }
+    }catch(e){ console.error("cloud delete user:", e.message); }
+  }
+  console.log("🗑 حذف کامل کاربر " + gid + (hadSock ? " (ربات متصل قطع شد)" : "") + " — " + cloudDeleted + " فایل ابری حذف شد");
+  res.json({ ok: true, gid: gid, username: uname || "", connectedWas: hadSock, cloudDeleted: cloudDeleted });
+});
+
 /* v10.3: فهرست درخواست‌های پرداخت برای ادمین */
 app.get("/api/admin/plan-requests", (req, res) => {
   const out = [];
@@ -3141,7 +3211,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "10.8" }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "10.9" }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
