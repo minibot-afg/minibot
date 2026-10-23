@@ -2950,11 +2950,13 @@ app.post("/api/admin/wipe-all", async (req, res) => {
 app.post("/api/admin/user-plan", (req, res) => {
   const gid = String(req.body.gid || "");
   const type = String(req.body.type || "");
+  const daysReq = parseInt(req.body.days, 10);
   if(!gid || !PLANS[type]) return res.status(400).json({ ok: false, error: "درخواست نامعتبر" });
   const u = users.get(gid);
   if(!u) return res.status(404).json({ ok: false, error: "کاربر پیدا نشد" });
   const now = Date.now();
-  u.meta.plan = { type, at: now, expires: now + PLANS[type].days * 86400000 };
+  const days = (daysReq > 0 && daysReq <= 365) ? daysReq : PLANS[type].days;
+  u.meta.plan = { type, at: now, expires: now + days * 86400000 };
   u.saveMeta();
   backupSoon(`plan-admin-${gid.split("/")[0]}`);
   res.json({ ok: true, plan: planPublic(gid) });
@@ -3211,7 +3213,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "10.9.1" }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "10.9.2" }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
