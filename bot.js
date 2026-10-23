@@ -1583,7 +1583,12 @@ async function restoreAllFromGithub(){
       }
     }
     saveAdmin(); /* v9.8.3: ثبت یکجای کاربران بازیابی‌شده در admin.json */
-    saveUserIndex(); /* v13.1: فهرست بازسازی و به ابر پوش می‌شود تا بازیابی بعدی مطمئن باشد */
+    /* v13.2: اگر بازیابی ناقص ماند، فهرست ابری بازنویسی نمی‌شود (نابود شدن ایندکس جلوگیری می‌شود) */
+    if(users.size >= list.length){
+      saveUserIndex();
+    }else{
+      console.warn("⏭️ بازیابی ناقص (" + users.size + "/" + list.length + ") — فهرست ابری دست‌نخورده ماند");
+    }
     if(cloudDir){ try{ fs.rmSync(cloudDir, { recursive: true, force: true }); }catch(e){} }
     console.log("☁️ بازیابی از گیت‌هاب کامل شد");
   }catch(e){
@@ -3213,7 +3218,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "10.9.2" }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "10.9.3" }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
