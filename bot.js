@@ -66,14 +66,44 @@ const _K_EXTRA_B64 = "Z3NrX29YOGpXaE9IMDVGaTRZenVIenNtV0dkeWIzRllIRUVsSEZsV09JNE
   for(const k of extra){ if(!GROQ_KEYS.includes(k)) GROQ_KEYS.push(k); }
 })();
 
+/* ==================================================
+   v13.5: GEMINI — در چرخش کلیدها کنار Groq (سازگار با فرمت OpenAI)
+   کلیدها از env: GEMINI_KEYS یا GEMINI_EXTRA_KEYS (با کاما جدا)
+   اگر کلیدی نبود، همه چیز مثل قبل فقط با Groq کار می‌کند
+   ================================================== */
+
+const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/openai";
+/* v13.5.1: فرمت جدید کلیدهای AI Studio با پیشوند AQ. — مدل فعلی gemini-3.8-flash */
+const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-2.5-flash"];
+let GEMINI_MODEL = GEMINI_MODELS[0];
+const _K_GEM_B64 = "QVEuQWI4Uk42SUEtUUFOTWNzanF6WjhzX0hqRGFRNTVqZ2J2NFk1NWdtbnJ3eGgtUFFoOEEsQVEuQWI4Uk42STRjZ1JBTGt2SnczNXZlRnlzWlZpdXNBNmdhZlVsdjdNYkVPUWIxal94dXcsQVEuQWI4Uk42THhsZVdIeVJRZjFOWG16WnBFeEJEMWJzbGlZdnpyWHA1Y3JwcTF1c3kyR0EsQVEuQWI4Uk42SjV4WmRGdW9qRGZUaERGLVFHbG8wMkxONlRrblJmbHJYMklQY3JsVXR5WmcsQVEuQWI4Uk42S09ET1FkX1dnc2JjZVNXR3NUQTRPdjJ6NTdGR05OaGdkaGJVWm11Ql9HeUEsQVEuQWI4Uk42S0tNU3VWTTJaZ3ctU0N0Um1qOGhMSVliSElmRm5mS1JxVzZVWWFlemFZLUEsQVEuQWI4Uk42TDlMU3FYbi1CTDhzZlRFM1o4N3J2enVJYnU5djV0aWE3Um55MFE4Wm9XeEE=";
+const GEMINI_KEYS = (
+  process.env.GEMINI_KEYS ? process.env.GEMINI_KEYS.split(",").map(k => k.trim()).filter(Boolean)
+  : Buffer.from(_K_GEM_B64, "base64").toString("utf8").split(",").map(k => k.trim()).filter(Boolean)
+);
+(function(){
+  const extra = (process.env.GEMINI_EXTRA_KEYS || "").split(",").map(k => k.trim()).filter(Boolean);
+  for(const k of extra){ if(!GEMINI_KEYS.includes(k)) GEMINI_KEYS.push(k); }
+})();
+
+/* v13.7: Gemini به‌طور پیش‌فرض خاموش است — کلیدهای فعلی AQ. در تست واقعی ۱۸ تا ۴۵ ثانیه طول کشیدند
+   (کندتر از Groq). برای فعال‌سازی مجدد، متغیر محیطی GEMINI_ENABLE=1 را ست کنید. */
+if(process.env.GEMINI_ENABLE !== "1") GEMINI_KEYS.length = 0;
+
+/* استخر واحد: هر آیتم { provider, key } — گردش برابر بین همه */
+const KEYPOOL = []
+  .concat(GROQ_KEYS.map(k => ({ provider: "groq", key: k })))
+  .concat(GEMINI_KEYS.map(k => ({ provider: "gemini", key: k })));
+
 const keyManager = {
-  exhausted: new Array(GROQ_KEYS.length).fill(0),
+  exhausted: new Array(KEYPOOL.length).fill(0),
   cursor: 0,
-  cache: { totalKeys: GROQ_KEYS.length, active: GROQ_KEYS.length, cooling: 0 },
+  cache: { totalKeys: KEYPOOL.length, active: KEYPOOL.length, cooling: 0, groq: GROQ_KEYS.length, gemini: GEMINI_KEYS.length },
   rpmPerKey: 30,
 
   init(){
-    console.log("🤖 حالت مستقیم Groq —", GROQ_KEYS.length, "کلید فعال (بدون گیت‌وی)");
+    console.log("🤖 حالت مستقیم — " + GROQ_KEYS.length + " کلید Groq + " + GEMINI_KEYS.length + " کلید Gemini = " + KEYPOOL.length + " کلید فعال");
+    if(GEMINI_KEYS.length) console.log("✨ Gemini فعال: " + GEMINI_MODEL + " در چرخش فیش‌ها");
     this.refreshStatus();
     setInterval(() => this.refreshStatus(), 30 * 1000);
   },
@@ -82,19 +112,32 @@ const keyManager = {
     const now = Date.now();
     let active = 0, cooling = 0;
     for(const t of this.exhausted){ if(t > now) cooling++; else active++; }
-    this.cache = { totalKeys: GROQ_KEYS.length, active, cooling };
+    this.cache = { totalKeys: KEYPOOL.length, active, cooling, groq: GROQ_KEYS.length, gemini: GEMINI_KEYS.length };
   },
 
   getNext(){
     const now = Date.now();
-    for(let i = 0; i < GROQ_KEYS.length; i++){
-      const idx = (this.cursor + i) % GROQ_KEYS.length;
+    for(let i = 0; i < KEYPOOL.length; i++){
+      const idx = (this.cursor + i) % KEYPOOL.length;
       if(this.exhausted[idx] <= now){
-        this.cursor = (idx + 1) % GROQ_KEYS.length;
-        return { key: GROQ_KEYS[idx], index: idx };
+        this.cursor = (idx + 1) % KEYPOOL.length;
+        return { key: KEYPOOL[idx].key, index: idx, provider: KEYPOOL[idx].provider };
       }
     }
-    return { key: GROQ_KEYS[0], index: 0 };
+    return { key: KEYPOOL[0].key, index: 0, provider: KEYPOOL[0].provider };
+  },
+
+  /* فقط کلید Groq — برای detectModels (لیست مدل‌های Groq) */
+  getNextGroq(){
+    const now = Date.now();
+    for(let i = 0; i < KEYPOOL.length; i++){
+      const idx = (this.cursor + i) % KEYPOOL.length;
+      if(KEYPOOL[idx].provider === "groq" && this.exhausted[idx] <= now){
+        return { key: KEYPOOL[idx].key, index: idx };
+      }
+    }
+    const g = KEYPOOL.find(k => k.provider === "groq");
+    return g ? { key: g.key, index: KEYPOOL.indexOf(g) } : null;
   },
 
   markExhausted(index, waitMs){
@@ -114,7 +157,7 @@ const keyManager = {
       cooling: c.cooling,
       rpmPerKey: this.rpmPerKey,
       totalPower: c.active * this.rpmPerKey,
-      gateway: "direct-groq"
+      gateway: "direct-groq" + (GEMINI_KEYS.length ? "+gemini" : ""),
     };
   },
 
@@ -147,6 +190,63 @@ const MAX_IMAGE_SIZE = 4 * 1024 * 1024;
 const MAX_PDF_SIZE = 10 * 1024 * 1024;
 /* v10.0.0: موقتاً بالا — بعداً با پلن‌ها محدود می‌شود */
 const MAX_CONCURRENT_BOTS = 20;
+
+/* ==================================================
+   v13.6: HEALTH — آمار سلامت پردازش فیش‌ها برای پنل مدیریت
+   ثبت: هر فیش با کدام کلید/ارائه‌دهنده خوانده شد، چند
+   میلی‌ثانیه طول کشید، تکراری/سالم/خطا چه بود
+   ================================================== */
+
+const HEALTH_FILE = path.join(DATA_ROOT, "receipt-health.json");
+const receiptHealth = {
+  data: { totals: { saved: 0, duplicate: 0, not_receipt: 0, error: 0, reads: 0, readErrors: 0 }, keys: {}, banks: {}, days: {}, events: [] },
+  MAX_EVENTS: 300,
+  load(){
+    try{
+      const j = JSON.parse(fs.readFileSync(HEALTH_FILE, "utf8"));
+      if(j && j.totals) this.data = j;
+    }catch(e){}
+    console.log("📈 سلامت فیش‌ها: " + this.data.events.length + " رویداد ثبت‌شده");
+  },
+  save(){ try{ fs.writeFileSync(HEALTH_FILE, JSON.stringify(this.data)); }catch(e){} },
+  kName(provider, index){ return (provider === "gemini" ? "Gemini" : "Groq") + " #" + (index + 1); },
+  /* هر خواندن vision — موفق یا خطا */
+  noteRead(provider, index, ms, ok){
+    const k = this.kName(provider, index);
+    const T = this.data.totals;
+    if(ok) T.reads++; else T.readErrors++;
+    if(!this.data.keys[k]) this.data.keys[k] = { reads: 0, errors: 0, ms: 0, msMax: 0 };
+    const K = this.data.keys[k];
+    if(ok){ K.reads++; K.ms += ms; if(ms > K.msMax) K.msMax = ms; } else K.errors++;
+    this.save();
+  },
+  /* یک رویداد به ازای هر فیش دریافتی */
+  record(ev){
+    ev.ts = ev.ts || Date.now();
+    this.data.events.push(ev);
+    if(this.data.events.length > this.MAX_EVENTS)
+      this.data.events.splice(0, this.data.events.length - this.MAX_EVENTS);
+    const T = this.data.totals;
+    if(ev.status && T[ev.status] !== undefined) T[ev.status]++;
+    if(ev.bank) this.data.banks[ev.bank] = (this.data.banks[ev.bank] || 0) + 1;
+    const day = new Date(ev.ts).toISOString().slice(0, 10);
+    if(!this.data.days[day]) this.data.days[day] = {};
+    const st = ev.status || "?";
+    this.data.days[day][st] = (this.data.days[day][st] || 0) + 1;
+    this.save();
+  },
+  api(){
+    const keys = {};
+    for(const [name, K] of Object.entries(this.data.keys))
+      keys[name] = Object.assign({}, K, { avg: K.reads ? Math.round(K.ms / K.reads) : 0 });
+    return {
+      totals: this.data.totals,
+      keys, banks: this.data.banks, days: this.data.days,
+      events: this.data.events.slice(-150).reverse(),
+      keypool: { groq: keyManager.cache.groq || 0, gemini: keyManager.cache.gemini || 0 }
+    };
+  }
+};
 
 const QUEUE_DELAY_MS = 500;
 const IMAGE_MAX_DIMENSION = 1400;
@@ -684,7 +784,9 @@ function buildQuoted(msgKey){
 
 async function detectModels(){
   try{
-    const { key, index } = keyManager.getNext();
+    const gk = keyManager.getNextGroq();
+    if(!gk) return;
+    const { key, index } = gk;
     const res = await fetch(GROQ_API_URL + "/models", {
       headers: { "Authorization": "Bearer " + key }
     });
@@ -892,6 +994,7 @@ function extractBankNote(bankKey){
 
 
 async function extractWithVision(imageDataBase64, ocrText, bankKey){
+  const __t0 = Date.now();
   let prompt = `تو یک کارشناس خبره استخراج اطلاعات از فیش‌های بانکی هستی. این تصویر را با بیشترین دقت و ذره‌ذره بررسی کن.
 
 ⚠️ نکات حیاتی:
@@ -946,13 +1049,16 @@ ${ocrText.trim()}
   const MAX_ATTEMPTS = 6; // گیت‌وی خودش کلیدها را می‌چرخاند
 
   for(let attempt = 0; attempt < MAX_ATTEMPTS; attempt++){
-    const { key, index } = keyManager.getNext();
+    const { key, index, provider } = keyManager.getNext();
+    const isGemini = provider === "gemini";
+    const apiUrl = isGemini ? GEMINI_API_URL : GROQ_API_URL;
+    const model = isGemini ? GEMINI_MODEL : VISION_MODEL;
 
     try{
-      console.log("🔑 تلاش " + (attempt + 1) + "/" + MAX_ATTEMPTS + " — دروازه مرکزی");
+      console.log("🔑 تلاش " + (attempt + 1) + "/" + MAX_ATTEMPTS + " — " + (isGemini ? "Gemini " + GEMINI_MODEL : "Groq " + (VISION_MODEL || "")));
       const __ctl = new AbortController();
       const __tm = setTimeout(() => __ctl.abort(), 30000);
-      const res = await fetch(GROQ_API_URL + "/chat/completions", {
+      const res = await fetch(apiUrl + "/chat/completions", {
         signal: __ctl.signal,
         method: "POST",
         headers: {
@@ -960,7 +1066,7 @@ ${ocrText.trim()}
           "Authorization": "Bearer " + key
         },
         body: JSON.stringify({
-          model: VISION_MODEL,
+          model: model,
           messages: [{
             role: "user",
             content: [
@@ -975,18 +1081,26 @@ ${ocrText.trim()}
 
       const data = await res.json();
       clearTimeout(__tm);
-      const errMsg = data.error?.message || "";
+      
+      const errMsg = (data && data.error && data.error.message)
+      || (Array.isArray(data) && data[0] && data[0].error && data[0].error.message)
+      || "";
 
+      if(isGemini && res.status === 404 && errMsg.includes("no longer available")){
+        const next = GEMINI_MODELS[GEMINI_MODELS.indexOf(GEMINI_MODEL) + 1];
+        if(next){ console.log("♻️ مدل " + GEMINI_MODEL + " در دسترس نیست → " + next); GEMINI_MODEL = next; continue; }
+      }
+      if(isGemini && res.status === 503){ keyManager.markExhausted(index, 30000); await sleep(3000); continue; }
       if(res.status === 429 || errMsg.includes("Rate limit")){
         let waitMs = 60000;
         const match = errMsg.match(/in ([\d.]+)s/);
         if(match) waitMs = Math.ceil(parseFloat(match[1]) * 1000) + 2000;
         keyManager.markExhausted(index, waitMs);
-        /* FIX v10.9.7: به‌جای خواب (تا ۶۰ ثانیه)، فوراً با کلید بعدی ادامه می‌دهیم */
+        /* FIX: بدون خواب، فوراً کلید بعدی */
         continue;
       }
 
-      if(!res.ok) throw new Error(errMsg || "Groq error");
+      if(!res.ok) throw new Error(errMsg || "خطای هوش مصنوعی");
 
       keyManager.markHealthy(index);
 
@@ -997,6 +1111,9 @@ ${ocrText.trim()}
       if(start >= 0 && end > start) content = content.slice(start, end + 1);
 
       const info = JSON.parse(content);
+      const __ms = Date.now() - __t0;
+      receiptHealth.noteRead(isGemini ? "gemini" : "groq", index, __ms, true);
+      info._visionMeta = { provider: isGemini ? "gemini" : "groq", model: model, keyIndex: index, ms: __ms, attempts: attempt + 1 };
       console.log("📄 اطلاعات استخراج‌شده (vision):");
       console.log("   مبلغ:", info.amount, info.currency);
       console.log("   تاریخ:", info.date, info.time);
@@ -1015,6 +1132,7 @@ ${ocrText.trim()}
     }
   }
 
+  receiptHealth.noteRead("groq", 0, Date.now() - __t0, false);
   throw new Error("همه کلیدها تلاش شدن ولی موفق نشد");
 }
 
@@ -1637,6 +1755,7 @@ process.on("SIGTERM", () => {
 const SESSION_COOKIE = "wasid";
 /* پلن‌ها: فقط پرو و ویژه — تنها محدودیت، زمان اعتبار است (قابل تمدید) */
 const PLANS = {
+  free:    { name: "رایگان", price: "رایگان / ۲۴ ساعت", days: 1, hours: 24, maxGroups: 0, dailyReceipts: 0, bothFeatures: true, features: [], hidden: true },
   pro:     { name: "پرو",  price: "۲۵ دالر / ۳۰ روز", days: 30, maxGroups: 0, dailyReceipts: 0, bothFeatures: true, features: [] },
   premium: { name: "ویژه", price: "۴۵ دالر / ۶۰ روز", days: 60, maxGroups: 0, dailyReceipts: 0, bothFeatures: true, features: [] }
 };
@@ -1647,8 +1766,14 @@ function planInfo(gidBase){
   const now = Date.now();
   let p = u.meta.plan;
   if(!p || !PLANS[p.type] || !p.expires){
-    /* پیش‌فرض: پلن پرو فعال برای ۳۰ روز */
-    p = { type: "pro", at: now, expires: now + PLANS.pro.days * 86400000 };
+    /* حساب آزمایشی ۲۴ ساعته → پلن رایگان با همان انقضای حساب؛ بقیه: پرو ۳۰ روز */
+    const tun = credForGid(gidBase);
+    const trec = tun && credentials.users[tun];
+    if(trec && trec.trial && trec.expiresAt){
+      p = { type: "free", at: trec.createdAt || now, expires: trec.expiresAt };
+    }else{
+      p = { type: "pro", at: now, expires: now + PLANS.pro.days * 86400000 };
+    }
     u.meta.plan = p;
     u.saveMeta();
   }
@@ -1663,6 +1788,8 @@ function planPublic(gidBase){
     type: info.type, name: info.cfg.name, price: info.cfg.price,
     expiresAt: info.p.expires,
     daysLeft: Math.max(0, Math.ceil((info.p.expires - now) / 86400000)),
+    hoursLeft: Math.max(0, Math.ceil((info.p.expires - now) / 3600000)),
+    isFree: info.type === "free",
     expired: info.expired,
     maxGroups: info.cfg.maxGroups,
     dailyReceipts: info.cfg.dailyReceipts, bothFeatures: info.cfg.bothFeatures,
@@ -2394,15 +2521,26 @@ class UserBot {
 
   /* ---------- RECEIPT PIPELINE ---------- */
   async handleReceipt(imageData, senderNumber, source = "image", msgKey = null){
+    const ev = { bot: this.gid, source: source, sender: senderNumber }; /* v13.6 سلامت */
     let info;
     try{
       info = await extractReceiptInfo(imageData);
+      if(info._visionMeta) ev.read = info._visionMeta;
     }catch(e){
       console.error("extractReceiptInfo نهایی:", e.message);
+      ev.status = "error"; ev.error = String(e.message || "").slice(0, 200);
+      receiptHealth.record(ev);
       return { status: "error", message: source === "pdf" ? MSG_PDF_ERROR : MSG_ERROR };
     }
 
-    if(info.isReceipt === false) return { status: "not_receipt", message: MSG_NOT_RECEIPT };
+    if(info.isReceipt === false){
+      ev.status = "not_receipt";
+      receiptHealth.record(ev);
+      return { status: "not_receipt", message: MSG_NOT_RECEIPT };
+    }
+    ev.bank = info.bankKey || "";
+    ev.amount = info.amount || "";
+    ev.currency = info.currency || "";
 
     const dup = findDuplicateByVision(this.receipts.list, info);
 
@@ -2412,6 +2550,7 @@ class UserBot {
       let verdict = { confirmed: false, reason: "خواندن دوم انجام نشد" };
       try{
         const info2 = await extractReceiptInfo(imageData);
+        if(info2._visionMeta) ev.read2 = info2._visionMeta;
         verdict = verifyDuplicateDecision(info, info2, dup.record, dup.layer);
         /* دقت ثبت: کدهای جاافتاده از خواندن دوم پر می‌شوند (فقط فیلدهای خالی) */
         if(info2 && info2.isReceipt !== false){
@@ -2424,8 +2563,13 @@ class UserBot {
       }
       if(verdict.confirmed){
         console.log("✅ تکراری تأییدشده: " + verdict.reason);
+        const rd = dup.record || {}, rdd = rd.data || {};
+        ev.status = "duplicate"; ev.layer = dup.layer; ev.reason = verdict.reason;
+        ev.matched = { date: rd.timestamp || 0, tracking: rdd.trackingNo || "", amount: rdd.amount || "" };
+        receiptHealth.record(ev);
         return { status: "duplicate", score: dup.score, matched: dup.record, layer: dup.layer, verified: verdict.reason };
       }
+      ev.dupRejected = verdict.reason || "";
       console.log("🛡 تکراری تأیید نشد → ثبت فیش جدید (" + verdict.reason + ")");
       /* تأیید نشد → فیش واقعی است؛ ادامه به ذخیره */
     }
@@ -2436,6 +2580,8 @@ class UserBot {
     this.saveReceipts(record);
     this.broadcast({ type: "receipts", receipts: this.getReceiptsForPanel() });
     console.log("✅ فیش جدید ذخیره شد:", id);
+    ev.status = "saved"; ev.id = id; ev.tracking = info.trackingNo || "";
+    receiptHealth.record(ev);
     return { status: "saved", id };
   }
 
@@ -2846,6 +2992,11 @@ app.post("/api/admin/servers", (req, res) => {
 });
 
 app.get("/api/admin/check", (req, res) => res.json({ ok: true }));
+/* v13.6: داشبورد سلامت فیش‌ها */
+app.get("/api/admin/receipt-health", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json(Object.assign({ ok: true }, receiptHealth.api()));
+});
 app.get("/api/admin/users", (req, res) => {
   const list = [];
   let connected = 0, receiptsTotal = 0;
@@ -2870,7 +3021,8 @@ app.get("/api/admin/users", (req, res) => {
       planName: PLANS[planInfo(gid).type].name,
       planExpired: planInfo(gid).expired,
       planExpiresAt: planInfo(gid).p.expires,
-      planDaysLeft: Math.max(0, Math.ceil((planInfo(gid).p.expires - Date.now()) / 86400000))
+      planDaysLeft: Math.max(0, Math.ceil((planInfo(gid).p.expires - Date.now()) / 86400000)),
+      planHoursLeft: Math.max(0, Math.ceil((planInfo(gid).p.expires - Date.now()) / 3600000))
     });
   }
   list.sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
@@ -2989,7 +3141,8 @@ app.post("/api/admin/user-features", (req, res) => {
 /* v9.8.5: ساخت/ویرایش کاربر نام‌کاربری/رمز از پنل مدیریت */
 app.get("/api/admin/credentials", (req, res) => {
   const list = Object.entries(credentials.users).map(([uname, rec]) => ({
-    username: uname, gid: rec.gid, name: rec.name || "", createdAt: rec.createdAt || null
+    username: uname, gid: rec.gid, name: rec.name || "", createdAt: rec.createdAt || null,
+    trial: rec.trial === true, expiresAt: rec.expiresAt || null
   }));
   res.json({ ok: true, credentials: list });
 });
@@ -3214,6 +3367,12 @@ app.use("/api", (req, res, next) => {
   if(req.path.startsWith("/auth/") || req.path === "/health" || req.path.startsWith("/admin/") || req.path.startsWith("/servers")) return next();
   const gid = sessionGid(req);
   if(!gid) return res.status(401).json({ error: "unauthorized" });
+  /* حساب رایگان منقضی — سشن هم بلاک می‌شود */
+  const tun = credForGid(gid);
+  const trec = tun && credentials.users[tun];
+  if(trec && trec.expiresAt && trec.expiresAt < Date.now()){
+    return res.status(401).json({ error: "trial-expired" });
+  }
   /* v12.4: هر حساب فقط یک واتساپ دارد */
   let u = getUser(gid);
   if(!u) u = ensureUser(gid, {});
@@ -3229,7 +3388,7 @@ app.get("/api/auth/me", (req, res) => {
   if(!gid) return res.status(401).json({ error: "unauthorized" });
   const u = getUser(gid);
   if(!u) return res.status(401).json({ error: "unauthorized" });
-  res.json({ gid: u.gid, email: u.meta.email, name: u.meta.name, picture: u.meta.picture, username: credForGid(u.gid) || "" });
+  res.json({ gid: u.gid, email: u.meta.email, name: u.meta.name, picture: u.meta.picture, username: credForGid(u.gid) || "", phone: u.botNumber || "" });
 });
 
 app.post("/api/auth/logout", (req, res) => {
@@ -3287,6 +3446,56 @@ app.post("/api/profile/username", (req, res) => {
   res.json({ ok: true, username: uname });
 });
 
+/* بررسی رمز فعلی پیش از رفتن به مرحله تغییر رمز */
+app.post("/api/profile/password/verify", (req, res) => {
+  const u = req.user;
+  const current = String((req.body || {}).currentPassword || "");
+  const uname = credForGid(u.gid);
+  const rec = uname && credentials.users[uname];
+  if(!rec || !rec.salt || !rec.hash){
+    return res.json({ ok: false, error: "اول از بخش «حساب» نام کاربری و رمز تعیین کن" });
+  }
+  const curHash = Buffer.from(hashPass(current, rec.salt), "hex");
+  const recHash = Buffer.from(rec.hash, "hex");
+  const okHash = curHash.length === recHash.length && crypto.timingSafeEqual(curHash, recHash);
+  if(!okHash){
+    console.log("⛔ رمز فعلی نادرست برای " + uname);
+    return res.json({ ok: false, error: "رمز فعلی درست نیست" });
+  }
+  res.json({ ok: true });
+});
+
+/* تغییر رمز عبور حساب — نیازمند رمز فعلی (مقایسه timing-safe) */
+app.post("/api/profile/password", (req, res) => {
+  const u = req.user;
+  const current = String((req.body || {}).currentPassword || "");
+  const next = String((req.body || {}).newPassword || "");
+  if(next.length < 4){
+    return res.json({ ok: false, error: "رمز عبور جدید حداقل ۴ کاراکتر باشد" });
+  }
+  if(next === current){
+    return res.json({ ok: false, error: "رمز جدید باید با رمز فعلی فرق کند" });
+  }
+  const uname = credForGid(u.gid);
+  const rec = uname && credentials.users[uname];
+  if(!rec || !rec.salt || !rec.hash){
+    return res.json({ ok: false, error: "اول از بخش «حساب» نام کاربری و رمز تعیین کن" });
+  }
+  const curHash = Buffer.from(hashPass(current, rec.salt), "hex");
+  const recHash = Buffer.from(rec.hash, "hex");
+  const okHash = curHash.length === recHash.length && crypto.timingSafeEqual(curHash, recHash);
+  if(!okHash){
+    console.log("⛔ رمز فعلی نادرست برای " + uname);
+    return res.json({ ok: false, error: "رمز فعلی درست نیست" });
+  }
+  const nsalt = crypto.randomBytes(16).toString("hex");
+  rec.salt = nsalt;
+  rec.hash = hashPass(next, nsalt);
+  saveCredentials();
+  console.log("🔑 رمز عبور تغییر کرد: " + uname);
+  res.json({ ok: true });
+});
+
 /* ورود با نام کاربری/رمز — فقط ادمین حساب می‌سازد */
 app.post("/api/auth/login", (req, res) => {
   const uname = String((req.body || {}).username || "").trim().toLowerCase();
@@ -3298,6 +3507,9 @@ app.post("/api/auth/login", (req, res) => {
   const f = loginFails.get(uname);
   if(f && f.until > Date.now()){
     return res.status(429).json({ ok: false, error: "تلاش زیاد — چند دقیقه بعد دوباره امتحان کن" });
+  }
+  if(rec.expiresAt && rec.expiresAt < Date.now()){
+    return res.status(401).json({ ok: false, error: "مهلت ۲۴ ساعته این حساب رایگان تمام شد" });
   }
   if(!verifyCred(uname, password)){
     const c = ((f && f.count) || 0) + 1;
@@ -3319,6 +3531,43 @@ app.post("/api/auth/login", (req, res) => {
   const secure = (req.headers["x-forwarded-proto"] === "https") || !!process.env.RENDER_EXTERNAL_URL;
   setSessionCookie(res, rec.gid, secure);
   res.json({ ok: true });
+});
+
+/* 🎁 حساب رایگان ۲۴ ساعته — ساخت خودکار از شیت «ساخت حساب» پنل */
+/* محدودیت: حداکثر ۳ حساب در ساعت از هر IP (ضد ساخت انبوه فیک) */
+const trialCreates = new Map(); /* ip → { count, since, until } */
+app.post("/api/auth/trial", (req, res) => {
+  const ip = String((req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "unknown");
+  let rl = trialCreates.get(ip);
+  if(rl && rl.until > Date.now()){
+    return res.status(429).json({ ok: false, error: "برای ساخت حساب جدید کمی بعد دوباره تلاش کن" });
+  }
+  const now = Date.now();
+  if(rl && rl.since && now - rl.since > 60 * 60 * 1000) rl = null; /* پنجره ساعتانه تمام شد */
+  const uname = String((req.body || {}).username || "").trim().toLowerCase();
+  const password = String((req.body || {}).password || "");
+  if(!/^[a-z0-9_.]{3,24}$/.test(uname)){
+    return res.json({ ok: false, error: "نام کاربری: ۳ تا ۲۴ حرف انگلیسی کوچک، عدد، نقطه یا آندرلاین" });
+  }
+  if(password.length < 4){
+    return res.json({ ok: false, error: "رمز عبور حداقل ۴ کاراکتر باشد" });
+  }
+  if(credentials.users[uname]){
+    return res.json({ ok: false, error: "این نام کاربری قبلاً گرفته شده — یکی دیگر انتخاب کن" });
+  }
+  const c = ((rl && rl.count) || 0) + 1;
+  trialCreates.set(ip, { count: c, since: rl ? rl.since : now, until: c >= 3 ? now + 60 * 60 * 1000 : 0 });
+  const salt = crypto.randomBytes(16).toString("hex");
+  const gid = "trial_" + uname.replace(/[^a-z0-9_]/g, "") + "_" + crypto.randomBytes(2).toString("hex");
+  credentials.users[uname] = {
+    gid, salt, hash: hashPass(password, salt), name: uname, createdAt: now,
+    expiresAt: now + 24 * 60 * 60 * 1000, trial: true
+  };
+  saveCredentials();
+  /* ساخت فوری حساب ایزوله تا ورود بی‌درنگ کار کند */
+  if(!users.get(gid)) ensureUser(gid, { name: uname, email: "" }).loadLocal();
+  console.log("🎁 حساب رایگان ۲۴ ساعته ساخته شد:", uname, "از", ip);
+  res.json({ ok: true, username: uname, expiresAt: credentials.users[uname].expiresAt });
 });
 
 /* ---------- STATUS / DATA ---------- */
@@ -3628,7 +3877,7 @@ app.post("/api/confirm/add-contact", (req, res) => {
 /* v10.2: پلن اشتراک — مشاهده و فعال‌سازی (فعلاً کلیکی؛ پرداخت واقعی بعداً) */
 app.get("/api/plan", (req, res) => {
   const gid = req.user.gid;
-  const plans = Object.keys(PLANS).map(k => ({ type: k, name: PLANS[k].name, price: PLANS[k].price, features: PLANS[k].features, paid: true }));
+  const plans = Object.keys(PLANS).filter(k => !PLANS[k].hidden).map(k => ({ type: k, name: PLANS[k].name, price: PLANS[k].price, features: PLANS[k].features, paid: true }));
   const info = planInfo(gid);
   info.u.loadPlanReq();
   const list = info.u.planReq || [];
@@ -3745,6 +3994,21 @@ setInterval(() => {
   for(const u of users.values()) u.broadcast({ type: "keys", keys: keyManager.power() });
 }, 5000);
 
+/* پاک‌سازی حساب‌های رایگان منقضی (۳۰ روز پس از انقضا) */
+setInterval(() => {
+  try{
+    let changed = false;
+    for(const un of Object.keys(credentials.users)){
+      const r = credentials.users[un];
+      if(r && r.expiresAt && r.expiresAt < Date.now() - 30 * 24 * 60 * 60 * 1000){
+        delete credentials.users[un];
+        changed = true;
+      }
+    }
+    if(changed){ saveCredentials(); console.log("🧹 حساب‌های رایگان منقضی قدیمی پاک شدند"); }
+  }catch(e){}
+}, 6 * 60 * 60 * 1000);
+
 /* ==================================================
    START
    ================================================== */
@@ -3752,6 +4016,7 @@ setInterval(() => {
 (async () => {
   await initSessionSecret();
   keyManager.init();
+  receiptHealth.load();
 
   execFile("pdftoppm", ["-v"], (err, stdout, stderr) => {
     const out = (stderr || stdout || "").split("\n")[0];
