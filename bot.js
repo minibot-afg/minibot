@@ -950,7 +950,10 @@ ${ocrText.trim()}
 
     try{
       console.log("🔑 تلاش " + (attempt + 1) + "/" + MAX_ATTEMPTS + " — دروازه مرکزی");
+      const __ctl = new AbortController();
+      const __tm = setTimeout(() => __ctl.abort(), 30000);
       const res = await fetch(GROQ_API_URL + "/chat/completions", {
+        signal: __ctl.signal,
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -971,6 +974,7 @@ ${ocrText.trim()}
       });
 
       const data = await res.json();
+      clearTimeout(__tm);
       const errMsg = data.error?.message || "";
 
       if(res.status === 429 || errMsg.includes("Rate limit")){
@@ -978,7 +982,7 @@ ${ocrText.trim()}
         const match = errMsg.match(/in ([\d.]+)s/);
         if(match) waitMs = Math.ceil(parseFloat(match[1]) * 1000) + 2000;
         keyManager.markExhausted(index, waitMs);
-        await sleep(waitMs);
+        /* FIX v10.9.7: به‌جای خواب (تا ۶۰ ثانیه)، فوراً با کلید بعدی ادامه می‌دهیم */
         continue;
       }
 
