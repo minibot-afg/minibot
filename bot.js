@@ -66,6 +66,15 @@ const _K_EXTRA_B64 = "Z3NrX29YOGpXaE9IMDVGaTRZenVIenNtV0dkeWIzRllIRUVsSEZsV09JNE
   for(const k of extra){ if(!GROQ_KEYS.includes(k)) GROQ_KEYS.push(k); }
 })();
 
+
+/* v16: ۵ کلید جدید Groq — افزودن به استخر چرخش کلیدها */
+const _K_NEW5_B64 = "Z3NrXzFuYVhINmlRVkJtUHB0bWRZWGZ4V0dkeWIzRlljQzd1Slp6SHpHeFVaN3ZXOUlydW9ybFcsZ3NrX1VZcWN3VHFQd3gzZUN4V01tTDFRV0dkeWIzRllsYU9DVzFWeVZUNGcyRTJxQzlYNHNqbmosZ3NrX2hxcHhIN2N6MUF1cllyMVVjU2tYV0dkeWIzRllkSHRGbjRyalJ3QWRFcThXcjR4TGVsQ2QsZ3NrX3NZWVF0SlFEUTNKbVVqMEdGYlpFV0dkeWIzRllsYks3WEV3dUVQREZQMVFiWGtjMkc5UEYsZ3NrX1k3UmE5UGhGTGNpUllkOURXWDlaV0dkeWIzRllsaU1ZM3VxYjBrc2xhd2hTZFJzNEpJYjU=";
+(function(){
+  const add = Buffer.from(_K_NEW5_B64, "base64").toString("utf8").split(",").map(k => k.trim()).filter(Boolean)
+    .concat((process.env.GROQ_NEW_KEYS || "").split(",").map(k => k.trim()).filter(Boolean));
+  for(const k of add){ if(!GROQ_KEYS.includes(k)) GROQ_KEYS.push(k); }
+})();
+
 /* v16: Gemini به‌طور کامل از ربات حذف شد — فقط Groq */
 
 /* استخر واحد: هر آیتم { provider, key } — گردش برابر بین همه */
