@@ -66,44 +66,19 @@ const _K_EXTRA_B64 = "Z3NrX29YOGpXaE9IMDVGaTRZenVIenNtV0dkeWIzRllIRUVsSEZsV09JNE
   for(const k of extra){ if(!GROQ_KEYS.includes(k)) GROQ_KEYS.push(k); }
 })();
 
-/* ==================================================
-   v13.5: GEMINI — در چرخش کلیدها کنار Groq (سازگار با فرمت OpenAI)
-   کلیدها از env: GEMINI_KEYS یا GEMINI_EXTRA_KEYS (با کاما جدا)
-   اگر کلیدی نبود، همه چیز مثل قبل فقط با Groq کار می‌کند
-   ================================================== */
-
-const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/openai";
-/* v13.5.1: فرمت جدید کلیدهای AI Studio با پیشوند AQ. — مدل فعلی gemini-3.8-flash */
-const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-2.5-flash"];
-let GEMINI_MODEL = GEMINI_MODELS[0];
-const _K_GEM_B64 = "QVEuQWI4Uk42SUEtUUFOTWNzanF6WjhzX0hqRGFRNTVqZ2J2NFk1NWdtbnJ3eGgtUFFoOEEsQVEuQWI4Uk42STRjZ1JBTGt2SnczNXZlRnlzWlZpdXNBNmdhZlVsdjdNYkVPUWIxal94dXcsQVEuQWI4Uk42THhsZVdIeVJRZjFOWG16WnBFeEJEMWJzbGlZdnpyWHA1Y3JwcTF1c3kyR0EsQVEuQWI4Uk42SjV4WmRGdW9qRGZUaERGLVFHbG8wMkxONlRrblJmbHJYMklQY3JsVXR5WmcsQVEuQWI4Uk42S09ET1FkX1dnc2JjZVNXR3NUQTRPdjJ6NTdGR05OaGdkaGJVWm11Ql9HeUEsQVEuQWI4Uk42S0tNU3VWTTJaZ3ctU0N0Um1qOGhMSVliSElmRm5mS1JxVzZVWWFlemFZLUEsQVEuQWI4Uk42TDlMU3FYbi1CTDhzZlRFM1o4N3J2enVJYnU5djV0aWE3Um55MFE4Wm9XeEE=";
-const GEMINI_KEYS = (
-  process.env.GEMINI_KEYS ? process.env.GEMINI_KEYS.split(",").map(k => k.trim()).filter(Boolean)
-  : Buffer.from(_K_GEM_B64, "base64").toString("utf8").split(",").map(k => k.trim()).filter(Boolean)
-);
-(function(){
-  const extra = (process.env.GEMINI_EXTRA_KEYS || "").split(",").map(k => k.trim()).filter(Boolean);
-  for(const k of extra){ if(!GEMINI_KEYS.includes(k)) GEMINI_KEYS.push(k); }
-})();
-
-/* v13.7: Gemini به‌طور پیش‌فرض خاموش است — کلیدهای فعلی AQ. در تست واقعی ۱۸ تا ۴۵ ثانیه طول کشیدند
-   (کندتر از Groq). برای فعال‌سازی مجدد، متغیر محیطی GEMINI_ENABLE=1 را ست کنید. */
-if(process.env.GEMINI_ENABLE !== "1") GEMINI_KEYS.length = 0;
+/* v16: Gemini به‌طور کامل از ربات حذف شد — فقط Groq */
 
 /* استخر واحد: هر آیتم { provider, key } — گردش برابر بین همه */
-const KEYPOOL = []
-  .concat(GROQ_KEYS.map(k => ({ provider: "groq", key: k })))
-  .concat(GEMINI_KEYS.map(k => ({ provider: "gemini", key: k })));
+const KEYPOOL = GROQ_KEYS.map(k => ({ provider: "groq", key: k }));
 
 const keyManager = {
   exhausted: new Array(KEYPOOL.length).fill(0),
   cursor: 0,
-  cache: { totalKeys: KEYPOOL.length, active: KEYPOOL.length, cooling: 0, groq: GROQ_KEYS.length, gemini: GEMINI_KEYS.length },
+  cache: { totalKeys: KEYPOOL.length, active: KEYPOOL.length, cooling: 0, groq: GROQ_KEYS.length },
   rpmPerKey: 30,
 
   init(){
-    console.log("🤖 حالت مستقیم — " + GROQ_KEYS.length + " کلید Groq + " + GEMINI_KEYS.length + " کلید Gemini = " + KEYPOOL.length + " کلید فعال");
-    if(GEMINI_KEYS.length) console.log("✨ Gemini فعال: " + GEMINI_MODEL + " در چرخش فیش‌ها");
+    console.log("🤖 حالت مستقیم — " + GROQ_KEYS.length + " کلید Groq = " + KEYPOOL.length + " کلید فعال");
     this.refreshStatus();
     setInterval(() => this.refreshStatus(), 30 * 1000);
   },
@@ -112,7 +87,7 @@ const keyManager = {
     const now = Date.now();
     let active = 0, cooling = 0;
     for(const t of this.exhausted){ if(t > now) cooling++; else active++; }
-    this.cache = { totalKeys: KEYPOOL.length, active, cooling, groq: GROQ_KEYS.length, gemini: GEMINI_KEYS.length };
+    this.cache = { totalKeys: KEYPOOL.length, active, cooling, groq: GROQ_KEYS.length };
   },
 
   getNext(){
@@ -157,7 +132,7 @@ const keyManager = {
       cooling: c.cooling,
       rpmPerKey: this.rpmPerKey,
       totalPower: c.active * this.rpmPerKey,
-      gateway: "direct-groq" + (GEMINI_KEYS.length ? "+gemini" : ""),
+      gateway: "direct-groq",
     };
   },
 
@@ -209,7 +184,7 @@ const receiptHealth = {
     console.log("📈 سلامت فیش‌ها: " + this.data.events.length + " رویداد ثبت‌شده");
   },
   save(){ try{ fs.writeFileSync(HEALTH_FILE, JSON.stringify(this.data)); }catch(e){} },
-  kName(provider, index){ return (provider === "gemini" ? "Gemini" : "Groq") + " #" + (index + 1); },
+  kName(provider, index){ return "Groq #" + (index + 1); },
   /* هر خواندن vision — موفق یا خطا */
   noteRead(provider, index, ms, ok){
     const k = this.kName(provider, index);
@@ -243,7 +218,7 @@ const receiptHealth = {
       totals: this.data.totals,
       keys, banks: this.data.banks, days: this.data.days,
       events: this.data.events.slice(-150).reverse(),
-      keypool: { groq: keyManager.cache.groq || 0, gemini: keyManager.cache.gemini || 0 }
+      keypool: { groq: keyManager.cache.groq || 0 }
     };
   }
 };
@@ -1049,13 +1024,12 @@ ${ocrText.trim()}
   const MAX_ATTEMPTS = 6; // گیت‌وی خودش کلیدها را می‌چرخاند
 
   for(let attempt = 0; attempt < MAX_ATTEMPTS; attempt++){
-    const { key, index, provider } = keyManager.getNext();
-    const isGemini = provider === "gemini";
-    const apiUrl = isGemini ? GEMINI_API_URL : GROQ_API_URL;
-    const model = isGemini ? GEMINI_MODEL : VISION_MODEL;
+    const { key, index } = keyManager.getNext();
+    const apiUrl = GROQ_API_URL;
+    const model = VISION_MODEL;
 
     try{
-      console.log("🔑 تلاش " + (attempt + 1) + "/" + MAX_ATTEMPTS + " — " + (isGemini ? "Gemini " + GEMINI_MODEL : "Groq " + (VISION_MODEL || "")));
+      console.log("🔑 تلاش " + (attempt + 1) + "/" + MAX_ATTEMPTS + " — Groq " + (VISION_MODEL || ""));
       const __ctl = new AbortController();
       const __tm = setTimeout(() => __ctl.abort(), 30000);
       const res = await fetch(apiUrl + "/chat/completions", {
@@ -1086,11 +1060,6 @@ ${ocrText.trim()}
       || (Array.isArray(data) && data[0] && data[0].error && data[0].error.message)
       || "";
 
-      if(isGemini && res.status === 404 && errMsg.includes("no longer available")){
-        const next = GEMINI_MODELS[GEMINI_MODELS.indexOf(GEMINI_MODEL) + 1];
-        if(next){ console.log("♻️ مدل " + GEMINI_MODEL + " در دسترس نیست → " + next); GEMINI_MODEL = next; continue; }
-      }
-      if(isGemini && res.status === 503){ keyManager.markExhausted(index, 30000); await sleep(3000); continue; }
       if(res.status === 429 || errMsg.includes("Rate limit")){
         let waitMs = 60000;
         const match = errMsg.match(/in ([\d.]+)s/);
@@ -1112,8 +1081,8 @@ ${ocrText.trim()}
 
       const info = JSON.parse(content);
       const __ms = Date.now() - __t0;
-      receiptHealth.noteRead(isGemini ? "gemini" : "groq", index, __ms, true);
-      info._visionMeta = { provider: isGemini ? "gemini" : "groq", model: model, keyIndex: index, ms: __ms, attempts: attempt + 1 };
+      receiptHealth.noteRead("groq", index, __ms, true);
+      info._visionMeta = { provider: "groq", model: model, keyIndex: index, ms: __ms, attempts: attempt + 1 };
       console.log("📄 اطلاعات استخراج‌شده (vision):");
       console.log("   مبلغ:", info.amount, info.currency);
       console.log("   تاریخ:", info.date, info.time);
