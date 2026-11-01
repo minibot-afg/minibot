@@ -742,8 +742,10 @@ function getMessageType(msg){
   if(m.videoMessage) return "video";
   if(m.audioMessage) return "audio";
   if(m.documentMessage){
-    const mimetype = m.documentMessage.mimetype || "";
-    if(mimetype.includes("pdf")) return "pdf";
+    const mimetype = (m.documentMessage.mimetype || "").toLowerCase();
+    const fname = (m.documentMessage.fileName || "").toLowerCase();
+    /* v17: بعضی بانک‌ها PDF را با octet-stream می‌فرستند */
+    if(mimetype.includes("pdf") || fname.endsWith(".pdf")) return "pdf";
     return "document";
   }
   if(m.conversation || m.extendedTextMessage) return "text";
@@ -865,42 +867,90 @@ async function downloadImage(sock, msg){
   }
 }
 
-async function pdfToJpeg(pdfBuffer, dpi = 150){
-  const tmpDir = os.tmpdir();
-  const timestamp = Date.now() + "_" + Math.random().toString(36).slice(2, 7);
-  const pdfPath = path.join(tmpDir, `input_${timestamp}.pdf`);
-  const outPrefix = path.join(tmpDir, `page_${timestamp}`);
+/* ==================================================
+   PDF → JPEG — v17
+   pdftoppm (poppler-utils) روی Render نصب نیست و هر
+   PDF را با خطا برمی‌گرداند. جایش @hyzyla/pdfium
+   (WASM، بدون وابستگی سیستمی) + sharp.
+   pdftoppm فقط اگر روی ماشین موجود باشد به‌عنوان فالبک.
+   ================================================== */
 
+const PDF_RENDER_DPI = 200;   /* ۱۵۰ برای فیش کم بود */
+const PDF_MAX_PAGES = 2;      /* فیش چندصفحه‌ای — ۳ صفحه از سهم توکن دقیقه‌ای Groq رد می‌شد */
+
+let _pdfiumLib = null;
+async function getPdfium(){
+  if(_pdfiumLib) return _pdfiumLib;
+  const { PDFiumLibrary } = require("@hyzyla/pdfium");
+  _pdfiumLib = await PDFiumLibrary.init();
+  console.log("✅ pdfium بارگذاری شد — تبدیل PDF بدون pdftoppm");
+  return _pdfiumLib;
+}
+
+/* صفحه‌های PDF را با pdfium رندر می‌کند و JPEG برمی‌گرداند */
+async function pdfToJpegs(pdfBuffer, dpi = PDF_RENDER_DPI, maxPages = PDF_MAX_PAGES){
+  if(!sharp) throw new Error("sharp لازم است");
+  const lib = await getPdfium();
+  const doc = await lib.loadDocument(new Uint8Array(pdfBuffer));
+  const scale = dpi / 72;
+  const totalPages = doc.getPageCount();
+  const pages = [];
+  try{
+    const count = Math.min(totalPages, Math.max(1, maxPages));
+    for(let i = 0; i < count; i++){
+      const page = doc.getPage(i);
+      try{
+        const r = await page.render({ scale, render: "bitmap" });
+        const jpeg = await sharp(Buffer.from(r.data), { raw: { width: r.width, height: r.height, channels: 4 } })
+          .flatten({ background: "#ffffff" })
+          .jpeg({ quality: 92 })
+          .toBuffer();
+        pages.push(jpeg);
+      }finally{
+        try{ page.destroy(); }catch(e){}
+      }
+    }
+  }finally{
+    try{ doc.destroy(); }catch(e){}
+  }
+  if(!pages.length) throw new Error("pdfium خروجی نداد");
+  return { pages, totalPages };
+}
+
+/* فالبک: فقط اگر pdftoppm روی ماشین باشد (مثلاً لوکال روی لینوکس) */
+async function pdfToJpegsPoppler(pdfBuffer, dpi = PDF_RENDER_DPI){
+  const tmpDir = os.tmpdir();
+  const stamp = Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+  const pdfPath = path.join(tmpDir, `input_${stamp}.pdf`);
+  const outPrefix = path.join(tmpDir, `page_${stamp}`);
   try{
     fs.writeFileSync(pdfPath, pdfBuffer);
-    await execFileAsync("pdftoppm", ["-jpeg", "-r", String(dpi), pdfPath, outPrefix], { timeout: 30000 });
+    await execFileAsync("pdftoppm", ["-jpeg", "-r", String(dpi), pdfPath, outPrefix], { timeout: 45000 });
 
     const files = fs.readdirSync(tmpDir)
       .filter(f => f.startsWith(path.basename(outPrefix)) && f.endsWith(".jpg"))
-      .sort();
+      .sort((a, b) => {
+        const na = parseInt(a.replace(/\D+/g, ""), 10) || 0;
+        const nb = parseInt(b.replace(/\D+/g, ""), 10) || 0;
+        return na - nb;
+      });
 
     if(!files.length) throw new Error("pdftoppm خروجی نداد");
 
-    const imgBuffer = fs.readFileSync(path.join(tmpDir, files[0]));
-
-    try{
-      fs.unlinkSync(pdfPath);
-      files.forEach(f => fs.unlinkSync(path.join(tmpDir, f)));
-    }catch{}
-
-    return imgBuffer;
-  }catch(e){
+    const pages = files.map(f => fs.readFileSync(path.join(tmpDir, f)));
+    return { pages, totalPages: pages.length };
+  }finally{
     try{
       if(fs.existsSync(pdfPath)) fs.unlinkSync(pdfPath);
       fs.readdirSync(tmpDir)
         .filter(f => f.startsWith(path.basename(outPrefix)))
-        .forEach(f => fs.unlinkSync(path.join(tmpDir, f)));
-    }catch{}
-    throw e;
+        .forEach(f => { try{ fs.unlinkSync(path.join(tmpDir, f)); }catch(e){} });
+    }catch(e){}
   }
 }
 
 async function downloadPdf(sock, msg){
+  const startedAt = Date.now();
   try{
     const buffer = await downloadMediaMessage(
       msg, "buffer", {},
@@ -909,24 +959,44 @@ async function downloadPdf(sock, msg){
 
     if(buffer.length > MAX_PDF_SIZE) throw new Error("PDF خیلی بزرگه");
 
-    let imgBuffer = await pdfToJpeg(buffer, 150);
-
-    if(sharp){
-      try{
-        const meta = await sharp(imgBuffer).metadata();
-        if(meta.width > IMAGE_MAX_DIMENSION || meta.height > IMAGE_MAX_DIMENSION){
-          imgBuffer = await sharp(imgBuffer)
-            .sharpen({ sigma: 1.2 })
-            .resize(IMAGE_MAX_DIMENSION, IMAGE_MAX_DIMENSION, { fit: "inside", withoutEnlargement: true })
-            .jpeg({ quality: 90 })
-            .toBuffer();
-        }
-      }catch(e){ console.warn("sharp resize:", e.message); }
+    let rendered = null;
+    try{
+      rendered = await pdfToJpegs(buffer, PDF_RENDER_DPI, PDF_MAX_PAGES);
+    }catch(e){
+      console.warn("pdfium ناموفق:", e.message, "— تلاش با pdftoppm");
+      rendered = await pdfToJpegsPoppler(buffer, PDF_RENDER_DPI);
     }
 
+    if(!rendered || !rendered.pages.length) throw new Error("صفحه‌ای رندر نشد");
+
+    const sized = [];
+    for(const pageBuf of rendered.pages){
+      let out = pageBuf;
+      if(sharp){
+        try{
+          const meta = await sharp(out).metadata();
+          if(meta.width > IMAGE_MAX_DIMENSION || meta.height > IMAGE_MAX_DIMENSION){
+            out = await sharp(out)
+              .sharpen({ sigma: 1.2 })
+              .resize(IMAGE_MAX_DIMENSION, IMAGE_MAX_DIMENSION, { fit: "inside", withoutEnlargement: true })
+              .jpeg({ quality: 92 })
+              .toBuffer();
+          }
+        }catch(e){ console.warn("sharp resize:", e.message); }
+      }
+      sized.push(out);
+    }
+
+    console.log("📄 PDF: " + rendered.totalPages + " صفحه — " + sized.length +
+      " صفحه رندر شد | " + PDF_RENDER_DPI + "dpi | " + (Date.now() - startedAt) + "ms");
+
     return {
-      buffer: imgBuffer,
-      base64: `data:image/jpeg;base64,${imgBuffer.toString("base64")}`
+      buffer: sized[0],
+      base64: sized.length === 1
+        ? `data:image/jpeg;base64,${sized[0].toString("base64")}`
+        : sized.map(b => `data:image/jpeg;base64,${b.toString("base64")}`),
+      pages: sized.length,
+      totalPages: rendered.totalPages
     };
   }catch(e){
     console.error("downloadPdf:", e.message);
@@ -979,6 +1049,9 @@ function extractBankNote(bankKey){
 
 async function extractWithVision(imageDataBase64, ocrText, bankKey){
   const __t0 = Date.now();
+  /* v17: فیش چندصفحه‌ای — هر صفحه یک تصویر */
+  const imgs = Array.isArray(imageDataBase64) ? imageDataBase64.filter(Boolean) : [imageDataBase64];
+  if(!imgs.length) throw new Error("تصویری برای خواندن نیست");
   let prompt = `تو یک کارشناس خبره استخراج اطلاعات از فیش‌های بانکی هستی. این تصویر را با بیشترین دقت و ذره‌ذره بررسی کن.
 
 ⚠️ نکات حیاتی:
@@ -1054,7 +1127,7 @@ ${ocrText.trim()}
             role: "user",
             content: [
               { type: "text", text: prompt },
-              { type: "image_url", image_url: { url: imageDataBase64 } }
+              ...imgs.map(u => ({ type: "image_url", image_url: { url: u } }))
             ]
           }],
           temperature: 0.0,
@@ -2579,6 +2652,8 @@ class UserBot {
       }
 
       if(!imageData){
+        /* v17: خطای تبدیل/دانلود در سلامت پردازش ثبت شود (قبلاً کور بود) */
+        try{ receiptHealth.record({ bot: this.gid, source, sender: senderNumber, status: "error", error: "convert_failed:" + source }); }catch(e){}
         await this.sendReaction(msg, REACTION_ERROR);
         await this.sock.sendMessage(msg.key.remoteJid, {
           text: msgType === "pdf" ? MSG_PDF_ERROR : MSG_ERROR
@@ -3996,14 +4071,10 @@ setInterval(() => {
   keyManager.init();
   receiptHealth.load();
 
-  execFile("pdftoppm", ["-v"], (err, stdout, stderr) => {
-    const out = (stderr || stdout || "").split("\n")[0];
-    if(err && !out){
-      console.error("⚠️ pdftoppm نصب نیست!");
-    }else{
-      console.log("✅ pdftoppm:", out.trim());
-    }
-  });
+  /* v17: موتور PDF = pdfium (WASM) — pdftoppm دیگر لازم نیست */
+  getPdfium()
+    .then(() => console.log("✅ موتور PDF: pdfium (بدون نیاز به pdftoppm)"))
+    .catch(e => console.error("❌ pdfium بارگذاری نشد:", e.message));
 
   server.listen(PORT, () => {
     console.log("");

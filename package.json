@@ -10,12 +10,13 @@
     "node": ">=18"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "7.0.0-rc14",
     "@hapi/boom": "^10.0.1",
+    "@hyzyla/pdfium": "^3.0.0",
+    "@whiskeysockets/baileys": "7.0.0-rc14",
     "express": "^4.21.2",
     "pino": "^9.6.0",
     "qrcode": "^1.5.4",
-    "ws": "^8.18.0",
-    "sharp": "^0.33.5"
+    "sharp": "^0.33.5",
+    "ws": "^8.18.0"
   }
 }
