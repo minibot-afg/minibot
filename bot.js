@@ -1569,6 +1569,22 @@ function scheduleBackup(gid){
   setTimeout(() => backupUser(gid, "رویداد"), 1500);
 }
 
+/* v18.1: بکاپ فوری با تأخیر کوتاه — این تابع در کد صدا زده می‌شد ولی تعریف نشده بود
+   و مسیرهایی مثل تغییر پلن از پنل مدیریت خطای ۵۰۰ می‌دادند (تغییر اعمال می‌شد ولی پاسخ خطا بود) */
+const _backupSoonTimers = new Map();
+function backupSoon(gid, reason){
+  try{
+    if(!gid || !users.has(gid)) return;
+    if(_backupSoonTimers.has(gid)) return;
+    const t = setTimeout(() => {
+      _backupSoonTimers.delete(gid);
+      backupUser(gid, reason || "فوری").catch(e => console.error("backupSoon:", e.message));
+    }, 4000);
+    if(t.unref) t.unref();
+    _backupSoonTimers.set(gid, t);
+  }catch(e){ console.error("backupSoon:", e.message); }
+}
+
 function saveUserIndex(){
   try{
     const idx = [];
@@ -1797,6 +1813,7 @@ function startCloudTasks(){
         cloudBlocked = false;
         console.log("✅ سهمیه گیت‌هاب برگشت — محافظ دیتا برداشته شد");
         if(users.size === 0){ await restoreAllFromGithub(); }
+        dataReady = true;
       }else{
         return; /* هنوز تمام — در این چرخه هیچ پوشی نمی‌شود */
       }
@@ -1824,6 +1841,11 @@ process.on("SIGTERM", () => {
    ================================================== */
 
 const SESSION_COOKIE = "wasid";
+/* v18.1: تا وقتی بازیابی داده از گیت‌هاب تمام نشده هیچ پلنی ساخته/ذخیره نمی‌شود.
+   Render دیسک ماندگار ندارد؛ در پنجره‌ی بین استارت و پایان بازیابی، planInfo برای هر کاربر
+   پلن «پرو ۳۰ روزه» از نو می‌ساخت و انقضای واقعی پاک می‌شد. */
+let dataReady = false;
+
 /* پلن‌ها: فقط پرو و ویژه — تنها محدودیت، زمان اعتبار است (قابل تمدید) */
 const PLANS = {
   free:    { name: "رایگان", price: "رایگان / ۲۴ ساعت", days: 1, hours: 24, maxGroups: 0, dailyReceipts: 0, bothFeatures: true, features: [], hidden: true },
@@ -1837,6 +1859,11 @@ function planInfo(gidBase){
   const now = Date.now();
   let p = u.meta.plan;
   if(!p || !PLANS[p.type] || !p.expires){
+    if(!dataReady){
+      /* داده هنوز نیامده — پلن موقت فقط در حافظه، بدون ذخیره (بعد از بازیابی از گیت‌هاب پر می‌شود) */
+      const tmp = { type: "pro", at: now, expires: now + PLANS.pro.days * 86400000 };
+      return { u, p: tmp, cfg: PLANS[tmp.type], type: tmp.type, expired: false, pending: true };
+    }
     /* حساب آزمایشی ۲۴ ساعته → پلن رایگان با همان انقضای حساب؛ بقیه: پرو ۳۰ روز */
     const tun = credForGid(gidBase);
     const trec = tun && credentials.users[tun];
@@ -3220,7 +3247,7 @@ app.post("/api/admin/user-plan", (req, res) => {
   const days = (daysReq > 0 && daysReq <= 365) ? daysReq : PLANS[type].days;
   u.meta.plan = { type, at: now, expires: now + days * 86400000 };
   u.saveMeta();
-  backupSoon(`plan-admin-${gid.split("/")[0]}`);
+  backupSoon(gid, "plan-admin");
   res.json({ ok: true, plan: planPublic(gid) });
 });
 
@@ -3482,7 +3509,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "10.9.6" }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.1" }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -4138,6 +4165,7 @@ setInterval(() => {
     startCloudTasks();
 
     restoreAllFromGithub().finally(() => {
+      dataReady = true; /* v18.1: از این لحظه ساخت پلن پیش‌فرض مجاز است */
       ensureModels().catch(e => console.error("خطای اولیه مدل‌ها:", e.message));
     });
   });
