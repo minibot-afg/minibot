@@ -609,6 +609,18 @@ function checkGuardDiffers(a, b){
 }
 
 /* ==================================================
+   FILE HASH v18 — تشخیص فیش تکراری با هش SHA-256 فایل خام
+   هش روی بایت خام گرفته می‌شود (قبل از sharp/pdfium) و
+   قبل از مدل بررسی می‌شود؛ صفر توکن، قطعی.
+   ================================================== */
+function sha256FileHash(buf){
+  try{
+    if(!buf || !buf.length) return "";
+    return crypto.createHash("sha256").update(buf).digest("hex");
+  }catch(e){ console.warn("sha256FileHash:", e.message); return ""; }
+}
+
+/* ==================================================
    FIND DUPLICATE v11 — اثر انگشت بانکی + گارد OCR-aware + کد یکتا نرمال‌شده
    ================================================== */
 
@@ -857,9 +869,13 @@ async function downloadImage(sock, msg){
 
     if(finalBuffer.length > MAX_IMAGE_SIZE) throw new Error("عکس خیلی بزرگه");
 
+    /* v18: هش روی بایت خام عکس (قبل از هر تبدیل sharp) */
+    const fileHash = sha256FileHash(buffer);
+
     return {
       buffer: finalBuffer,
-      base64: `data:${mimetype};base64,${finalBuffer.toString("base64")}`
+      base64: `data:${mimetype};base64,${finalBuffer.toString("base64")}`,
+      hash: fileHash
     };
   }catch(e){
     console.error("downloadImage:", e.message);
@@ -959,6 +975,9 @@ async function downloadPdf(sock, msg){
 
     if(buffer.length > MAX_PDF_SIZE) throw new Error("PDF خیلی بزرگه");
 
+    /* v18: هش روی بایت خام خود PDF (قبل از رندر pdfium) */
+    const fileHash = sha256FileHash(buffer);
+
     let rendered = null;
     try{
       rendered = await pdfToJpegs(buffer, PDF_RENDER_DPI, PDF_MAX_PAGES);
@@ -996,7 +1015,8 @@ async function downloadPdf(sock, msg){
         ? `data:image/jpeg;base64,${sized[0].toString("base64")}`
         : sized.map(b => `data:image/jpeg;base64,${b.toString("base64")}`),
       pages: sized.length,
-      totalPages: rendered.totalPages
+      totalPages: rendered.totalPages,
+      hash: fileHash
     };
   }catch(e){
     console.error("downloadPdf:", e.message);
@@ -2040,6 +2060,7 @@ class UserBot {
     /* v10.6: کاربر تازه‌کار با قابلیت‌ها خاموش شروع می‌کند؛ خودش روشن می‌کند */
     this.runtimeConfig = { targetGroups: [], allowedNumbers: [], enabled: false, vvEnabled: false }; /* v12.3: همه گزینه‌ها پیش‌فرض خاموش */
     this.receipts = { list: [] };
+    this.receiptHashes = new Map(); /* v18: هش فایل → رکورد فیش */
     this.receiptsArchive = []; /* v10.7: آرشیو قدیمی receipts.json — فقط‌خواندنی */
     this.receiptsDayFiles = new Map(); /* v10.7: روز → آرایه فیش‌ها */
     this.confirmCfg = {
@@ -2127,6 +2148,15 @@ class UserBot {
     catch(e){ console.error("saveConfig:", e.message); }
   }
 
+  /* v18: ساخت ایندکس هش از فهرست فعلی فیش‌ها (در بارگذاری و بعد از حذف) */
+  rebuildHashIndex(){
+    try{
+      this.receiptHashes = new Map();
+      const list = (this.receipts && this.receipts.list) || [];
+      for(const r of list){ if(r && r.hash) this.receiptHashes.set(r.hash, r); }
+    }catch(e){ console.error("rebuildHashIndex:", e.message); this.receiptHashes = new Map(); }
+  }
+
   loadReceipts(){
     /* v10.7: آرشیو قدیمی (receipts.json) فقط خوانده می‌شود — دیگر بازنویسی نمی‌شود */
     try{
@@ -2157,6 +2187,7 @@ class UserBot {
       this.receiptsDayFiles = new Map();
       this.receipts = { list: [] };
     }
+    this.rebuildHashIndex();
   }
 
   saveReceipts(changed){
@@ -2573,6 +2604,21 @@ class UserBot {
   /* ---------- RECEIPT PIPELINE ---------- */
   async handleReceipt(imageData, senderNumber, source = "image", msgKey = null){
     const ev = { bot: this.gid, source: source, sender: senderNumber }; /* v13.6 سلامت */
+
+    /* ── v18: لایه هش فایل — قطعی‌ترین، قبل از مدل و قبل از راستی‌آزمایی ── */
+    const fileHash = (imageData && imageData.hash) || "";
+    if(fileHash && this.receiptHashes){
+      const hit = this.receiptHashes.get(fileHash);
+      if(hit){
+        const hd = hit.data || {};
+        ev.status = "duplicate"; ev.layer = "filehash"; ev.reason = "same-file-sha256";
+        ev.matched = { date: hit.timestamp || 0, tracking: hd.trackingNo || "", amount: hd.amount || "" };
+        receiptHealth.record(ev);
+        console.log("♻️ فایل تکراری (هش SHA-256) — مدل صدا زده نشد");
+        return { status: "duplicate", score: 1, matched: hit, layer: "filehash", verified: "فایل یکسان (SHA-256)" };
+      }
+    }
+
     let info;
     try{
       info = await extractReceiptInfo(imageData);
@@ -2626,8 +2672,10 @@ class UserBot {
     }
 
     const id = "rc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
-    const record = { id, data: info, sender: senderNumber, timestamp: Date.now(), source, msgKey: msgKey || null };
+    const record = { id, data: info, sender: senderNumber, timestamp: Date.now(), source, msgKey: msgKey || null,
+      hash: fileHash || null, hashAlgo: fileHash ? "sha256" : null };
     this.receipts.list.push(record);
+    if(fileHash){ try{ this.receiptHashes.set(fileHash, record); }catch(e){} }
     this.saveReceipts(record);
     this.broadcast({ type: "receipts", receipts: this.getReceiptsForPanel() });
     console.log("✅ فیش جدید ذخیره شد:", id);
@@ -3730,6 +3778,7 @@ app.delete("/api/receipts/:id", (req, res) => {
   if(idx < 0) return res.json({ ok: false, error: "not found" });
   u.receipts.list.splice(idx, 1);
   u.saveReceipts();
+  u.rebuildHashIndex(); /* v18: هش حذف‌شده نباید فیش تازه را تکراری اعلام کند */
   u.broadcast({ type: "receipts", receipts: u.getReceiptsForPanel() });
   res.json({ ok: true });
 });
@@ -3738,6 +3787,7 @@ app.delete("/api/receipts", (req, res) => {
   const u = req.user;
   u.receipts = { list: [] };
   u.saveReceipts();
+  u.rebuildHashIndex();
   u.broadcast({ type: "receipts", receipts: [] });
   res.json({ ok: true });
 });
