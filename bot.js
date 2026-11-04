@@ -51,31 +51,21 @@ const execFileAsync = promisify(execFile);
 
 const GROQ_API_URL = "https://api.groq.com/openai/v1";
 
-const _K_B64 = "Z3NrX2pVc3M1MDNjaWpnSlJRMWdHVjFpV0dkeWIzRllvakJacVlyZ0hpMkY3dm10WngzM0FoeW0sZ3NrXzZ6UTZJTVduSlV1NUl1b1M0amVwV0dkeWIzRlkyQjlQSFFlUGxlOWdDNjdlb2duV3BFRncsZ3NrXzFtQjFUeWVHYjNqeDRkV2RMUWMwV0dkeWIzRllFQnRpeGxlOTVDT053ako3Y0xOUk1XTDAsZ3NrX3ZIclUzNEptN1l1NVQ1eVo2NmlFV0dkeWIzRllhOU94SG41YUVlUFFqcWE5V2wxRDFyYnAsZ3NrX3pkOHVRenZ1Zzh4OXBGamVxRTc0V0dkeWIzRlkyQUNENnI1eXdmUjl6d01ZenFqbW52a08sZ3NrX1RJUFNhbkU3YkFjQWpDTGR0MWR4V0dkeWIzRllwMTVBM0ZTM292cDNsVDgxT25QSHJXSXosZ3NrX2IxdGdBZDVsTkJXb2N1cnFIU1lrV0dkeWIzRllWYkRzZHB4eEM5SDRHNXlsaWxta0x1RU0sZ3NrX2I3STJ6TW1MTEp1M2JnM3h6bTlZV0dkeWIzRllmeGtQMWk5RlB4V0ZYUlduazBpeHVSSXQsZ3NrXzRBN2tiUDhjWHdwN0pubWN3aTZzV0dkeWIzRlk0VThkT0xSUUlmSkVBbVBlZFRhd3dRT1gsZ3NrXzFFODRsbnZhbXF0c2tVTUd0QzVWV0dkeWIzRlkzVE9DU3pkNzBMMHBPTGcyQ3FRMWU1Wm4sZ3NrX1JNeUFaTmtFMjFYSzdtUWhadTV4V0dkeWIzRllZTE12OThsaG1URTg4RVRDaVhUSzl4bTUsZ3NrX3dkaUkwNDZQTUp3ZmhBcFV5YTgzV0dkeWIzRllCaE8zWjFzY1lFYUxQemNwaWs1RGd4ZDQsZ3NrXzBzS1VnRWd3T0plcjdJUkpLUWh5V0dkeWIzRllXM2l2RnU2RU5xeEl3clk1VVpxa1UydzE=";
+/* v21: هیچ کلیدی داخل کد نیست — تنها منبع کلید، متغیر محیطی GROQ_KEYS است
+   (در پنل Render → Environment ست می‌شود) */
+const GROQ_KEYS = (process.env.GROQ_KEYS || "")
+  .split(",").map(k => k.trim()).filter(Boolean);
 
-const GROQ_KEYS = (
-  process.env.GROQ_KEYS ? process.env.GROQ_KEYS.split(",").map(k => k.trim()).filter(Boolean)
-  : Buffer.from(_K_B64, "base64").toString("utf8").split(",").filter(Boolean)
-);
-
-/* v10.8: کلیدهای اضافه (کدگذاری‌شده) — ادغام بدون تکرار با کلیدهای اصلی؛ GROQ_EXTRA_KEYS از .env هم پشتیبانی می‌شود */
-const _K_EXTRA_B64 = "Z3NrX29YOGpXaE9IMDVGaTRZenVIenNtV0dkeWIzRllIRUVsSEZsV09JNElaQjUzck5kRUZ6TjAsZ3NrX3lCVWxOMzZpYjdqcVhTSTNaN1c2V0dkeWIzRllFZ1FJV2s1cjJMMnBEYjJGMDd0clJ5VnA=";
+/* کلیدهای اضافه — اختیاری و فقط از محیط */
 (function(){
   const extra = (process.env.GROQ_EXTRA_KEYS || "").split(",").map(k => k.trim()).filter(Boolean)
-    .concat(Buffer.from(_K_EXTRA_B64, "base64").toString("utf8").split(",").map(k => k.trim()).filter(Boolean));
+    .concat((process.env.GROQ_NEW_KEYS || "").split(",").map(k => k.trim()).filter(Boolean));
   for(const k of extra){ if(!GROQ_KEYS.includes(k)) GROQ_KEYS.push(k); }
 })();
 
-
-/* v16: ۵ کلید جدید Groq — افزودن به استخر چرخش کلیدها */
-const _K_NEW5_B64 = "Z3NrXzFuYVhINmlRVkJtUHB0bWRZWGZ4V0dkeWIzRlljQzd1Slp6SHpHeFVaN3ZXOUlydW9ybFcsZ3NrX1VZcWN3VHFQd3gzZUN4V01tTDFRV0dkeWIzRllsYU9DVzFWeVZUNGcyRTJxQzlYNHNqbmosZ3NrX2hxcHhIN2N6MUF1cllyMVVjU2tYV0dkeWIzRllkSHRGbjRyalJ3QWRFcThXcjR4TGVsQ2QsZ3NrX3NZWVF0SlFEUTNKbVVqMEdGYlpFV0dkeWIzRllsYks3WEV3dUVQREZQMVFiWGtjMkc5UEYsZ3NrX1k3UmE5UGhGTGNpUllkOURXWDlaV0dkeWIzRllsaU1ZM3VxYjBrc2xhd2hTZFJzNEpJYjU=";
-(function(){
-  const add = Buffer.from(_K_NEW5_B64, "base64").toString("utf8").split(",").map(k => k.trim()).filter(Boolean)
-    .concat((process.env.GROQ_NEW_KEYS || "").split(",").map(k => k.trim()).filter(Boolean));
-  for(const k of add){ if(!GROQ_KEYS.includes(k)) GROQ_KEYS.push(k); }
-})();
-
-/* v16: Gemini به‌طور کامل از ربات حذف شد — فقط Groq */
+if(!GROQ_KEYS.length){
+  console.error("❌ GROQ_KEYS تنظیم نشده — هیچ کلید Groq در دسترس نیست؛ تا ست شدن این متغیر فیش‌ها خوانده نمی‌شوند.");
+}
 
 /* استخر واحد: هر آیتم { provider, key } — گردش برابر بین همه */
 const KEYPOOL = GROQ_KEYS.map(k => ({ provider: "groq", key: k }));
@@ -1041,6 +1031,7 @@ function bankNameToKey(bank){
 }
 
 async function extractReceiptInfo(imageInput){
+  if(!GROQ_KEYS.length) throw new Error("GROQ_KEYS تنظیم نشده — هیچ کلید Groq موجود نیست");
   /* ورودی: رشته base64 (سازگاری قدیمی) یا { buffer, base64 } */
   const imageData = typeof imageInput === "string"
     ? { base64: imageInput, buffer: null }
