@@ -1838,67 +1838,60 @@ const SESSION_COOKIE = "wasid";
 let dataReady = false;
 
 /* پلن‌ها: فقط پرو و ویژه — تنها محدودیت، زمان اعتبار است (قابل تمدید) */
-const PLANS = {
-  free:    { name: "رایگان", price: "رایگان / ۲۴ ساعت", days: 1, hours: 24, maxGroups: 0, dailyReceipts: 0, bothFeatures: true, features: [], hidden: true },
-  pro:     { name: "پرو",  price: "۲۵ دالر / ۳۰ روز", days: 30, maxGroups: 0, dailyReceipts: 0, bothFeatures: true, features: [] },
-  premium: { name: "ویژه", price: "۴۵ دالر / ۶۰ روز", days: 60, maxGroups: 0, dailyReceipts: 0, bothFeatures: true, features: [] }
-};
+/* v19: پلن‌ها کاملا حذف شدند — فقط «مدت اشتراک» که مدیر تعیین می‌کند */
+const PLAN_DURATIONS = [
+  { months: 1,  days: 30  },
+  { months: 3,  days: 90  },
+  { months: 6,  days: 180 },
+  { months: 12, days: 365 }
+];
 
+/* v19: اشتراک فقط بر اساس تاریخ انقضا. هیچ پلنی خودکار ساخته نمی‌شود. */
 function planInfo(gidBase){
-  let u = users.get(gidBase);
-  if(!u) u = ensureUser(gidBase, {});
+  const u = users.get(gidBase) || ensureUser(gidBase, {});
   const now = Date.now();
-  let p = u.meta.plan;
-  if(!p || !PLANS[p.type] || !p.expires){
-    if(!dataReady){
-      /* داده هنوز نیامده — پلن موقت فقط در حافظه، بدون ذخیره (بعد از بازیابی از گیت‌هاب پر می‌شود) */
-      const tmp = { type: "pro", at: now, expires: now + PLANS.pro.days * 86400000 };
-      return { u, p: tmp, cfg: PLANS[tmp.type], type: tmp.type, expired: false, pending: true };
-    }
-    /* حساب آزمایشی ۲۴ ساعته → پلن رایگان با همان انقضای حساب؛ بقیه: پرو ۳۰ روز */
-    const tun = credForGid(gidBase);
-    const trec = tun && credentials.users[tun];
-    if(trec && trec.trial && trec.expiresAt){
-      p = { type: "free", at: trec.createdAt || now, expires: trec.expiresAt };
-    }else{
-      p = { type: "pro", at: now, expires: now + PLANS.pro.days * 86400000 };
-    }
-    u.meta.plan = p;
-    u.saveMeta();
+  const p = u.meta.plan || {};
+  let expires = Number(p.expires) || 0;
+  let days = p.days || null, months = p.months || null, trial = !!p.trial;
+  /* حساب آزمایشی ثبت‌نام: انقضا از رکورد نام‌کاربری خوانده می‌شود (بدون ذخیره‌ی پلن) */
+  if(!expires){
+    const tun = credForGid(gidBase), trec = tun && credentials.users[tun];
+    if(trec && trec.trial && trec.expiresAt){ expires = trec.expiresAt; days = 1; trial = true; }
   }
-  const cfg = PLANS[p.type];
-  return { u, p, cfg, type: p.type, expired: now > p.expires };
+  const set = !!expires;
+  return { u, p, expires, days, months, trial, set, now, expired: set && now > expires };
+}
+
+/* برچسب اشتراک: «۶ ماهه» یا «۴۵ روزه» یا «تنظیم نشده» */
+function planLabel(months, days){
+  if(months) return toFaDigits(months) + " ماهه";
+  if(days) return toFaDigits(days) + " روزه";
+  return "تنظیم نشده";
 }
 
 function planPublic(gidBase){
-  const info = planInfo(gidBase);
-  const now = Date.now();
+  const i = planInfo(gidBase);
+  const hoursLeft = i.set ? Math.max(0, Math.ceil((i.expires - i.now) / 3600000)) : 0;
   return {
-    type: info.type, name: info.cfg.name, price: info.cfg.price,
-    expiresAt: info.p.expires,
-    daysLeft: Math.max(0, Math.ceil((info.p.expires - now) / 86400000)),
-    hoursLeft: Math.max(0, Math.ceil((info.p.expires - now) / 3600000)),
-    isFree: info.type === "free",
-    expired: info.expired,
-    maxGroups: info.cfg.maxGroups,
-    dailyReceipts: info.cfg.dailyReceipts, bothFeatures: info.cfg.bothFeatures,
-    usedToday: (info.u.meta.usage && info.u.meta.usage.day === new Date().toISOString().slice(0, 10)) ? info.u.meta.usage.count : 0
+    name: i.months ? toFaDigits(i.months) + " ماهه" : (i.days ? toFaDigits(i.days) + " روزه" : (i.set ? "فعال" : "تنظیم نشده")),
+    label: i.months ? toFaDigits(i.months) + " ماهه" : (i.days ? toFaDigits(i.days) + " روزه" : (i.set ? "فعال" : "تنظیم نشده")),
+    type: "custom", /* برای سازگاری با پنل فعلی */
+    months: i.months || null, days: i.days || null, trial: i.trial,
+    set: i.set, active: i.set && !i.expired,
+    expiresAt: i.set ? i.expires : null,
+    daysLeft: i.set ? Math.max(0, Math.ceil((i.expires - i.now) / 86400000)) : 0,
+    hoursLeft,
+    isFree: !!i.trial, expired: i.set && i.expired,
+    maxGroups: 0, dailyReceipts: 0, bothFeatures: true, usedToday: 0
   };
 }
 
-/* بررسی اعتبار پلن — false = پلن منقضی */
+/* بررسی اعتبار اشتراک — false = منقضی یا تنظیم‌نشده */
 function usageBump(gidBase){
   const info = planInfo(gidBase);
+  if(!info.set) return false;   /* مدیر هنوز مدتی تعیین نکرده */
   if(info.expired) return false;
-  if(!info.cfg.dailyReceipts) return true; /* نامحدود */
-  const t = new Date().toISOString().slice(0, 10);
-  let us = info.u.meta.usage || {};
-  if(us.day !== t) us = { day: t, count: 0 };
-  if(us.count >= info.cfg.dailyReceipts) return false;
-  us.count++;
-  info.u.meta.usage = us;
-  info.u.saveMeta();
-  return true;
+  return true;                  /* بدون هیچ محدودیت دیگری */
 }
 
 function toFaDigits(n){ return String(n).replace(/\d/g, d => "۰۱۲۳۴۵۶۷۸۹"[+d]); }
@@ -2549,7 +2542,7 @@ class UserBot {
                 const senderJidC = msg.key.participant || rJid;
                 const senderNumC = senderJidC.split("@")[0].split(":")[0];
                 if(!usageBump(baseGid)){
-                  console.log("⛔ [" + this.gid.slice(0, 10) + "] پلن " + pInfo.cfg.name + " منقضی است — فیش نادیده گرفته شد");
+                  console.log("⛔ [" + this.gid.slice(0, 10) + "] اشتراک " + planLabel(pInfo.months, pInfo.days) + " منقضی است — فیش نادیده گرفته شد");
                   continue;
                 }
                 console.log("📩 [" + this.gid.slice(0, 10) + "] تایید: ورودی از", senderNumC, "| گروه:", this.groupNameOf(rJid) || rJid);
@@ -2574,7 +2567,7 @@ class UserBot {
           if(msgType !== "image" && msgType !== "pdf") continue;
 
           if(!usageBump(baseGid)){
-            console.log("⛔ [" + this.gid.slice(0, 10) + "] پلن " + pInfo.cfg.name + " منقضی است — فیش نادیده گرفته شد");
+            console.log("⛔ [" + this.gid.slice(0, 10) + "] اشتراک " + planLabel(pInfo.months, pInfo.days) + " منقضی است — فیش نادیده گرفته شد");
             continue;
           }
           console.log("📥 [" + this.gid.slice(0, 10) + "] ورودی از:", senderNumber, "| نوع:", msgType);
@@ -3124,6 +3117,7 @@ app.get("/api/admin/users", (req, res) => {
     const rc = (u.receipts && u.receipts.list) ? u.receipts.list.length : 0;
     receiptsTotal += rc;
     const ov = adminOverrides(gid);
+    const _pp = planPublic(gid);
     list.push({
       gid, email: u.meta.email || "", name: u.meta.name || "", picture: u.meta.picture || "",
       connected: u.connectionState === "connected", state: u.connectionState,
@@ -3136,12 +3130,15 @@ app.get("/api/admin/users", (req, res) => {
       features: featureMap(gid),
       lastSeen: u.meta.lastSeen || null, createdAt: u.meta.createdAt || null,
       /* v10.3.1: اطلاعات پلن برای پنل مدیریت جدا */
-      planType: planInfo(gid).type,
-      planName: PLANS[planInfo(gid).type].name,
-      planExpired: planInfo(gid).expired,
-      planExpiresAt: planInfo(gid).p.expires,
-      planDaysLeft: Math.max(0, Math.ceil((planInfo(gid).p.expires - Date.now()) / 86400000)),
-      planHoursLeft: Math.max(0, Math.ceil((planInfo(gid).p.expires - Date.now()) / 3600000))
+      /* v19: فقط مدت اشتراک و زمان باقی‌مانده */
+      planType: "custom",
+      planName: _pp.name,
+      planExpired: _pp.expired,
+      planSet: _pp.set,
+      planExpiresAt: _pp.expiresAt,
+      planDaysLeft: _pp.daysLeft,
+      planMonths: _pp.months, planLabel: _pp.label,
+      planHoursLeft: _pp.hoursLeft
     });
   }
   list.sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
@@ -3228,19 +3225,24 @@ app.post("/api/admin/wipe-all", async (req, res) => {
 
 /* v10.3.1: تغییر دستی پلن کاربر از پنل مدیریت جدا */
 app.post("/api/admin/user-plan", (req, res) => {
+  /* v19: فقط مدت اشتراک. months یا days (روز دستی). type قدیمی پذیرفته نمی‌شود. */
   const gid = String(req.body.gid || "");
-  const type = String(req.body.type || "");
+  const monthsReq = parseInt(req.body.months, 10);
   const daysReq = parseInt(req.body.days, 10);
-  if(!gid || !PLANS[type]) return res.status(400).json({ ok: false, error: "درخواست نامعتبر" });
+  if(!gid) return res.status(400).json({ ok: false, error: "درخواست نامعتبر" });
   const u = users.get(gid);
   if(!u) return res.status(404).json({ ok: false, error: "کاربر پیدا نشد" });
+  let months = null, days = null;
+  if(monthsReq > 0 && monthsReq <= 24){ months = monthsReq; days = monthsReq * 30; }
+  else if(daysReq > 0 && daysReq <= 730){ days = daysReq; }
+  else return res.status(400).json({ ok: false, error: "مدت نامعتبر — ماه (۱ تا ۲۴) یا روز (۱ تا ۷۳۰)" });
   const now = Date.now();
-  const days = (daysReq > 0 && daysReq <= 365) ? daysReq : PLANS[type].days;
-  u.meta.plan = { type, at: now, expires: now + days * 86400000 };
+  u.meta.plan = { months, days, at: now, expires: now + days * 86400000 };
   u.saveMeta();
   backupSoon(gid, "plan-admin");
   res.json({ ok: true, plan: planPublic(gid) });
 });
+
 
 /* v12.3: تنظیم دسترسی امکانات هر کاربر — از پنل مدیریت */
 app.post("/api/admin/user-features", (req, res) => {
@@ -3341,79 +3343,8 @@ app.post("/api/admin/user-delete", async (req, res) => {
 });
 
 /* v10.3: فهرست درخواست‌های پرداخت برای ادمین */
-app.get("/api/admin/plan-requests", (req, res) => {
-  const out = [];
-  for(const [key, u] of users.entries()){
-    if(!fs.existsSync(u.planReqFile)) continue;
-    u.loadPlanReq();
-    (u.planReq || []).forEach(r => {
-      out.push({
-        id: r.id, gid: key,
-        email: u.meta.email || "", name: u.meta.name || "",
-        type: r.type, planName: (PLANS[r.type] || {}).name || r.type,
-        method: r.method || "hesabpay",
-        note: r.note || "", image: r.image || "",
-        status: r.status, at: r.at, decidedAt: r.decidedAt || null, reason: r.reason || ""
-      });
-    });
-  }
-  out.sort((a, b) => {
-    if((a.status === "pending") !== (b.status === "pending")) return a.status === "pending" ? -1 : 1;
-    return b.at - a.at;
-  });
-  res.json({ ok: true, requests: out, count: out.filter(r => r.status === "pending").length });
-});
+/* v19: درخواست خرید پلن حذف شد — اشتراک دستی توسط مدیر تنظیم می‌شود */
 
-/* تأیید درخواست → فعال‌سازی پلن از همین لحظه */
-app.post("/api/admin/plan-request/approve", (req, res) => {
-  const id = String((req.body || {}).id || "");
-  const found = findPlanRequest(id);
-  if(!found) return res.status(404).json({ ok: false, error: "درخواست پیدا نشد" });
-  if(found.req.status !== "pending") return res.status(400).json({ ok: false, error: "این درخواست قبلاً تعیین تکلیف شده است" });
-  const type = found.req.type;
-  const now = Date.now();
-  const info = planInfo(found.gid);
-  info.u.meta.plan = { type, at: now, expires: now + PLANS[type].days * 86400000 };
-  info.u.saveMeta();
-  found.req.status = "approved";
-  found.req.decidedAt = now;
-  found.u.savePlanReq();
-  backupUser(found.gid, "plan-approve");
-  console.log("✅ درخواست " + id + " تأیید شد — پلن " + PLANS[type].name + " فعال شد برای " + found.gid.slice(0, 12));
-  res.json({ ok: true, plan: planPublic(found.gid) });
-});
-
-/* رد درخواست با دلیل */
-app.post("/api/admin/plan-request/reject", (req, res) => {
-  const id = String((req.body || {}).id || "");
-  const reason = String((req.body || {}).reason || "").trim().slice(0, 200) || "درخواست رد شد";
-  const found = findPlanRequest(id);
-  if(!found) return res.status(404).json({ ok: false, error: "درخواست پیدا نشد" });
-  if(found.req.status !== "pending") return res.status(400).json({ ok: false, error: "این درخواست قبلاً تعیین تکلیف شده است" });
-  found.req.status = "rejected";
-  found.req.reason = reason;
-  found.req.decidedAt = Date.now();
-  found.u.savePlanReq();
-  backupUser(found.u.gid, "plan-reject");
-  console.log("❌ درخواست " + id + " رد شد — " + reason);
-  res.json({ ok: true });
-});
-
-/* حذف درخواست (پاک‌سازی) */
-app.post("/api/admin/plan-request/delete", (req, res) => {
-  const id = String((req.body || {}).id || "");
-  const found = findPlanRequest(id);
-  if(!found) return res.status(404).json({ ok: false, error: "درخواست پیدا نشد" });
-  found.u.planReq = (found.u.planReq || []).filter(r => r.id !== id);
-  found.u.savePlanReq();
-  backupUser(found.u.gid, "plan-req-delete");
-  res.json({ ok: true });
-});
-
-/* تنظیمات پرداخت: شماره حسابپی + یادداشت */
-app.get("/api/admin/pay-settings", (req, res) => {
-  res.json({ ok: true, pay: { hesabpay: payState.hesabpay, autompay: payState.autompay || "", note: payState.note || "" } });
-});
 app.post("/api/admin/pay-settings", (req, res) => {
   const hp = String((req.body || {}).hesabpay || "").replace(/[\s-]/g, "");
   const note = String((req.body || {}).note || "").trim().slice(0, 300);
@@ -3823,10 +3754,7 @@ app.post("/api/select-group", (req, res) => {
     u.saveConfig(); u.broadcastState();
     return res.json({ ok: true, selected: false, count: u.runtimeConfig.targetGroups.length });
   }
-  /* v10.2: سقف گروه بر اساس پلن */
-  const info = planInfo(u.gid);
-  if(info.cfg.maxGroups > 0 && u.runtimeConfig.targetGroups.length >= info.cfg.maxGroups)
-    return res.status(403).json({ ok: false, error: "پلن " + info.cfg.name + " اجازه بیشتر از " + toFaDigits(info.cfg.maxGroups) + " گروه نمی‌دهد — ارتقا بده" });
+  /* v19: هیچ سقف گروهی وجود ندارد */
   u.runtimeConfig.targetGroups.push({ jid, name: name || "" });
   u.saveConfig(); u.broadcastState();
   res.json({ ok: true, selected: true, count: u.runtimeConfig.targetGroups.length });
@@ -3843,9 +3771,7 @@ app.post("/api/select-all-groups", (req, res) => {
   const u = req.user;
   if(!adminOverrides(u.gid).allowDup) return res.status(403).json({ ok: false, error: "بخش فیش تکراری برای شما فعال نیست" });
   let all = (u.groupsCache || []).map(g => ({ jid: g.jid, name: g.name || "" }));
-  /* v10.2: سقف گروه بر اساس پلن */
-  const info = planInfo(u.gid);
-  if(info.cfg.maxGroups > 0 && all.length > info.cfg.maxGroups) all = all.slice(0, info.cfg.maxGroups);
+  /* v19: هیچ سقف گروهی وجود ندارد */
   u.runtimeConfig.targetGroups = all;
   u.saveConfig(); u.broadcastState();
   res.json({ ok: true, count: u.runtimeConfig.targetGroups.length });
@@ -3865,13 +3791,9 @@ app.post("/api/toggle", (req, res) => {
   if(!adminOverrides(u.gid).allowDup) return res.status(403).json({ ok: false, error: "بخش فیش تکراری برای شما فعال نیست" });
   const on = !!req.body.enabled;
   const info = planInfo(u.gid);
-  if(on && info.expired) return res.status(403).json({ ok: false, error: "پلن منقضی شده — از تنظیمات پلن را تمدید کن" });
+  if(on && info.expired) return res.status(403).json({ ok: false, error: "اشتراک منقضی شده — برای تمدید با پشتیبانی تماس بگیر" });
   u.runtimeConfig.enabled = on;
-  /* قابلیت‌ها هم‌زمان فعال می‌مانند (bothFeatures) */
-  if(on && !info.cfg.bothFeatures && u.confirmCfg.enabled){
-    u.confirmCfg.enabled = false;
-    u.saveConfirm();
-  }
+  /* v19: قابلیت‌ها مستقل هستند و هیچ محدودیتی ندارند */
   u.saveConfig(); u.broadcastState();
   res.json({ ok: true });
 });
@@ -3901,13 +3823,9 @@ app.post("/api/confirm/toggle", (req, res) => {
   if(!adminOverrides(u.gid).allowConfirm) return res.status(403).json({ ok: false, error: "بخش فیش به تأیید برای شما فعال نیست" });
   const on = !!req.body.enabled;
   const info = planInfo(u.gid);
-  if(on && info.expired) return res.status(403).json({ ok: false, error: "پلن منقضی شده — از تنظیمات پلن را تمدید کن" });
+  if(on && info.expired) return res.status(403).json({ ok: false, error: "اشتراک منقضی شده — برای تمدید با پشتیبانی تماس بگیر" });
   u.confirmCfg.enabled = on;
-  /* قابلیت‌ها هم‌زمان فعال می‌مانند (bothFeatures) */
-  if(on && !info.cfg.bothFeatures && u.runtimeConfig.enabled){
-    u.runtimeConfig.enabled = false;
-    u.saveConfig();
-  }
+  /* v19: قابلیت‌ها مستقل هستند و هیچ محدودیتی ندارند */
   u.saveConfirm(); u.broadcastState();
   res.json({ ok: true });
 });
@@ -3997,53 +3915,8 @@ app.post("/api/confirm/add-contact", (req, res) => {
 
 /* v10.2: پلن اشتراک — مشاهده و فعال‌سازی (فعلاً کلیکی؛ پرداخت واقعی بعداً) */
 app.get("/api/plan", (req, res) => {
-  const gid = req.user.gid;
-  const plans = Object.keys(PLANS).filter(k => !PLANS[k].hidden).map(k => ({ type: k, name: PLANS[k].name, price: PLANS[k].price, features: PLANS[k].features, paid: true }));
-  const info = planInfo(gid);
-  info.u.loadPlanReq();
-  const list = info.u.planReq || [];
-  const pending = list.find(r => r.status === "pending") || null;
-  let lastResult = null;
-  for(let i = list.length - 1; i >= 0; i--){
-    if(list[i].status !== "pending"){ lastResult = list[i]; break; }
-  }
-  res.json({
-    ok: true,
-    plan: planPublic(gid),
-    plans,
-    pay: { hesabpay: payState.hesabpay, autompay: payState.autompay || "", note: payState.note || "" },
-    request: pending ? { id: pending.id, type: pending.type, status: "pending", at: pending.at } : null,
-    lastResult: lastResult ? { type: lastResult.type, status: lastResult.status, at: lastResult.decidedAt || lastResult.at, reason: lastResult.reason || "" } : null
-  });
-});
-
-/* v10.3: ارسال درخواست خرید پلن پولی + عکس رسید حسابپی */
-app.post("/api/plan/request", (req, res) => {
-  const gid = req.user.gid;
-  const type = String((req.body || {}).type || "");
-  const method = (req.body || {}).method === "autompay" ? "autompay" : "hesabpay";
-  const note = String((req.body || {}).note || "").trim().slice(0, 300);
-  const image = String((req.body || {}).image || "");
-  if(!PLANS[type] || type === "free") return res.status(400).json({ ok: false, error: "پلن نامعتبر است" });
-  if(!image.startsWith("data:image/")) return res.status(400).json({ ok: false, error: "عکس رسید واریزی الزامی است" });
-  const buf = Buffer.from(image.split(",")[1] || "", "base64");
-  if(buf.length < 500) return res.status(400).json({ ok: false, error: "فایل عکس معتبر نیست" });
-  if(buf.length > 3 * 1024 * 1024) return res.status(400).json({ ok: false, error: "حجم عکس زیاد است — حداکثر ۳ مگابایت" });
-  const info = planInfo(gid);
-  const u = info.u;
-  u.loadPlanReq();
-  if((u.planReq || []).some(r => r.status === "pending")){
-    return res.status(409).json({ ok: false, error: "یک درخواست در انتظار بررسی داری" });
-  }
-  const entry = {
-    id: gid.slice(0, 10) + "-" + Date.now().toString(36),
-    type, method, note, image, status: "pending", at: Date.now()
-  };
-  u.planReq.push(entry);
-  u.savePlanReq();
-  backupUser(gid, "plan-request");
-  console.log("💳 درخواست پلن " + PLANS[type].name + " از " + gid.slice(0, 12) + " — در انتظار تأیید");
-  res.json({ ok: true, request: { id: entry.id, type: entry.type, status: "pending", at: entry.at } });
+  /* v19: فقط اطلاعات اشتراک. هیچ لیست قیمت یا خرید */
+  res.json({ ok: true, plan: planPublic(req.user.gid), plans: [], pay: {}, request: null, lastResult: null });
 });
 
 /* ---------- WHATSAPP CONNECTION ---------- */
