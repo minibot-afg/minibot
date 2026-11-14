@@ -251,21 +251,18 @@ const REACTION_NEW = "🆕";
 const REACTION_ERROR = "⏱️"; /* v21.1: خطا → ساعت شنی */
 const MSG_ERROR_OWNER = "❌ خطا در پردازش فیش. لطفا بررسی کنید"; /* v21.1: فقط به خودِ شماره */
 
-/* v21.3: شناسه‌های ممکن برای «چت با خود» — LID اول، بعد PN */
+/* v21.5: شناسه‌های «چت با خود» — بدون پسوند دستگاه (وگرنه گوشی رمزگشایی نمی‌کند) */
 function selfJidCandidates(u){
-  const sock = u && u.sock;
-  const su = (sock && sock.user) || {};
-  const meId = su.id || null;
-  const meLid = su.lid || null;
+  const su = (u && u.sock && u.sock.user) || {};
+  const bare = (j) => j ? String(j).split(":")[0].split("@")[0] : null;
+  const pnUser = bare(su.id) || (u && u.botNumber ? String(u.botNumber) : null);
+  const lidUser = bare(su.lid);
   const out = [];
   const push = (j) => { if(j && !out.includes(j)) out.push(j); };
-  push(meLid);
-  push(meId);
-  if(u && u.botNumber) push(u.botNumber + "@s.whatsapp.net");
-  if(meId){
-    const bare = String(meId).split(":")[0];
-    push(bare.includes("@") ? bare : bare + "@s.whatsapp.net");
-  }
+  push(pnUser ? pnUser + "@s.whatsapp.net" : null);   /* اول PN خالص */
+  push(lidUser ? lidUser + "@lid" : null);            /* بعد LID خالص */
+  push(su.id || null);                                /* آخر: با پسوند دستگاه */
+  push(su.lid || null);
   return out;
 }
 
@@ -3497,9 +3494,10 @@ app.get("/api/self-test", async (req, res) => {
     if(u.sock){
       const cands = selfJidCandidates(u);
       const text = "🔧 تست ارسال به خود — MiniBot\n" + new Date().toISOString();
+      const tryAll = String(req.query.all || "") === "1";
       let done = false;
       for(const jid of cands){
-        if(done) { rec.attempts.push({ jid, skipped: true }); continue; }
+        if(done && !tryAll) { rec.attempts.push({ jid, skipped: true }); continue; }
         try{
           const sent = await u.sock.sendMessage(jid, { text });
           rec.attempts.push({ jid, ok: true, id: (sent && sent.key && sent.key.id) || null });
