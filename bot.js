@@ -248,7 +248,8 @@ const MSG_PDF_ERROR = "❌ خطا در پردازش PDF. لطفاً عکس وا�
 const REACTION_PROCESSING = "🔍";
 const REACTION_DUPLICATE = "❌";
 const REACTION_NEW = "🆕";
-const REACTION_ERROR = "⚠️";
+const REACTION_ERROR = "⏱️"; /* v21.1: خطا → ساعت شنی */
+const MSG_ERROR_OWNER = "❌ خطا در پردازش فیش. لطفا بررسی کنید"; /* v21.1: فقط به خودِ شماره */
 
 /* واسطه تایید فیش */
 const CONFIRM_SCAN = "🔍";
@@ -2603,6 +2604,28 @@ class UserBot {
     return g ? g.name : "";
   }
 
+  /* v21.1: خطا در گروه اعلام نمی‌شود — فقط به شماره‌ی متصل (چت با خود) */
+  async notifySelfError(msg, detail){
+    try{
+      if(!this.sock || !this.sock.user) return false;
+      const selfJid = this.sock.user.id || (this.botNumber + "@s.whatsapp.net");
+      const info = [];
+      try{
+        const gName = this.groupNameOf(msg.key.remoteJid) || msg.key.remoteJid;
+        if(gName) info.push("گروه: " + gName);
+      }catch(e){}
+      try{
+        const snd = (msg.key.participant || msg.key.remoteJid || "").split("@")[0].split(":")[0];
+        if(snd) info.push("شماره: +" + snd);
+      }catch(e){}
+      if(detail) info.push(detail);
+      const text = info.length ? MSG_ERROR_OWNER + "\n" + info.join(" · ") : MSG_ERROR_OWNER;
+      await this.sock.sendMessage(selfJid, { text });
+      console.log("📩 خطا به شماره‌ی خود ارسال شد");
+      return true;
+    }catch(e){ console.error("خطا ارسال به خود:", e.message); return false; }
+  }
+
   async sendReaction(msg, emoji){
     try{
       await this.sock.sendMessage(msg.key.remoteJid, {
@@ -2714,9 +2737,7 @@ class UserBot {
         /* v17: خطای تبدیل/دانلود در سلامت پردازش ثبت شود (قبلاً کور بود) */
         try{ receiptHealth.record({ bot: this.gid, source, sender: senderNumber, status: "error", error: "convert_failed:" + source }); }catch(e){}
         await this.sendReaction(msg, REACTION_ERROR);
-        await this.sock.sendMessage(msg.key.remoteJid, {
-          text: msgType === "pdf" ? MSG_PDF_ERROR : MSG_ERROR
-        }, { quoted: msg });
+        await this.notifySelfError(msg, "تبدیل/دانلود ناموفق: " + source);
         return;
       }
 
@@ -2759,13 +2780,12 @@ class UserBot {
       }
       else{
         await this.sendReaction(msg, REACTION_ERROR);
-        await this.sock.sendMessage(msg.key.remoteJid, {
-          text: result.message || MSG_ERROR
-        }, { quoted: msg });
+        await this.notifySelfError(msg, "پردازش ناموفق" + (result && result.reason ? ": " + result.reason : ""));
       }
     }catch(err){
       console.error("❌ خطا processReceiptTask:", err.message);
       try{ await this.sendReaction(msg, REACTION_ERROR); }catch(e){}
+      try{ await this.notifySelfError(msg, "خطای داخلی: " + (err && err.message ? err.message : "")); }catch(e){}
     }
   }
 
