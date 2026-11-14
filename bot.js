@@ -76,12 +76,16 @@ if(OPENROUTER_KEYS.length){
   console.log("🔀 پشتیبان OpenRouter فعال — " + OPENROUTER_KEYS.length + " کلید | مدل: " + OPENROUTER_VISION_MODEL);
 }
 
-/* استخر واحد: هر آیتم { provider, key } — اول Groq، بعد OpenRouter (پشتیبان) */
-const KEYPOOL = GROQ_KEYS.map(k => ({ provider: "groq", key: k }))
-  .concat(OPENROUTER_KEYS.map(k => ({ provider: "openrouter", key: k })));
-
-/* ترتیب اولویت: هرچه زودتر در این آرایه، زودتر استفاده می‌شود */
-const PROVIDER_ORDER = ["groq", "openrouter"];
+/* v23: استخر درهم — کلیدهای دو سرویس یک‌درمیان، تا هیچ سرویسی تک‌قطبی نشود */
+const KEYPOOL = (function(){
+  const out = [];
+  const max = Math.max(GROQ_KEYS.length, OPENROUTER_KEYS.length);
+  for(let i = 0; i < max; i++){
+    if(i < GROQ_KEYS.length) out.push({ provider: "groq", key: GROQ_KEYS[i] });
+    if(i < OPENROUTER_KEYS.length) out.push({ provider: "openrouter", key: OPENROUTER_KEYS[i] });
+  }
+  return out;
+})();
 
 const PROVIDERS = {
   groq: { url: GROQ_API_URL, model: () => VISION_MODEL, headers: () => ({}) },
@@ -94,7 +98,7 @@ const PROVIDERS = {
 
 const keyManager = {
   exhausted: new Array(KEYPOOL.length).fill(0),
-  cursor: {}, /* v22: نشانگر جدا برای هر provider */
+  cursor: { at: 0 }, /* v23: نشانگر واحد چرخش */
   cache: { totalKeys: KEYPOOL.length, active: KEYPOOL.length, cooling: 0, groq: GROQ_KEYS.length, openrouter: OPENROUTER_KEYS.length },
   rpmPerKey: 30,
 
@@ -111,27 +115,21 @@ const keyManager = {
     this.cache = { totalKeys: KEYPOOL.length, active, cooling, groq: GROQ_KEYS.length, openrouter: OPENROUTER_KEYS.length };
   },
 
-  /* v22: اولویت provider-محور — Groq تا وقتی کلید سالم دارد، بعد OpenRouter */
+  /* v23: چرخش یک‌درمیان روی همه کلیدهای هر دو سرویس */
   getNext(){
     const now = Date.now();
-    for(const prov of PROVIDER_ORDER){
-      const idxs = [];
-      for(let i = 0; i < KEYPOOL.length; i++) if(KEYPOOL[i].provider === prov) idxs.push(i);
-      if(!idxs.length) continue;
-      const c = this.cursor[prov] || 0;
-      for(let n = 0; n < idxs.length; n++){
-        const p = (c + n) % idxs.length;
-        const idx = idxs[p];
-        if(this.exhausted[idx] <= now){
-          this.cursor[prov] = (p + 1) % idxs.length;
-          return { key: KEYPOOL[idx].key, index: idx, provider: prov };
-        }
+    for(let i = 0; i < KEYPOOL.length; i++){
+      const idx = (this.cursor.at + i) % KEYPOOL.length;
+      if(this.exhausted[idx] <= now){
+        this.cursor.at = (idx + 1) % KEYPOOL.length;
+        return { key: KEYPOOL[idx].key, index: idx, provider: KEYPOOL[idx].provider };
       }
     }
-    /* همه در استراحت — زودترین کلید آزادشدنی */
+    /* همه در استراحت → علامت بده تا حلقه منتظر بماند، نه اینکه خطا بدهد */
     let best = 0;
     for(let i = 1; i < KEYPOOL.length; i++) if(this.exhausted[i] < this.exhausted[best]) best = i;
-    return { key: KEYPOOL[best].key, index: best, provider: KEYPOOL[best].provider, allCooling: true };
+    return { key: KEYPOOL[best].key, index: best, provider: KEYPOOL[best].provider, allCooling: true,
+      waitMs: Math.max(0, this.exhausted[best] - now) };
   },
 
   /* برچسب خوانا برای آمار: Groq #1 / OpenRouter #1 */
@@ -1175,12 +1173,24 @@ ${ocrText.trim()}
   if(bankNote) prompt += "\n\n🏦 راهنمای این بانک: " + bankNote;
   else prompt += "\n\n🏦 راهنمای بانک‌ها: اگر فیش Enpara بود SORGU NO همان شماره پیگیری است و مبلغ اصلی Tutar است. اگر Akbank بود مبلغ حواله (نه TOPLAM) را در amount بگذار و IBAN مقابل ALACAKLI HESAP NO مال گیرنده است. اگر Ziraat بود IBAN بالای رسید (زیر SAYIN) مال فرستنده است و Alacakli IBAN مال گیرنده و مبلغ اصلی Havale Tutari است نه ردیف Hesabinizdan.";
 
-  /* v22: فرصت کافی برای رسیدن به پشتیبان OpenRouter */
-  const MAX_ATTEMPTS = Math.min(10, Math.max(6, KEYPOOL.length + 2));
+  /* v23: هر کلید دو شانس + سقف زمانی؛ خطا فقط وقتی همه راه‌ها بسته باشد */
+  const MAX_ATTEMPTS = Math.min(16, Math.max(6, KEYPOOL.length * 2));
+  const DEADLINE = Date.now() + 150000; /* سقف کل برای یک فیش */
   let lastPick = null;
+  let attempt = 0;
 
-  for(let attempt = 0; attempt < MAX_ATTEMPTS; attempt++){
+  while(attempt < MAX_ATTEMPTS && Date.now() < DEADLINE){
     const pick = keyManager.getNext();
+
+    /* همه کلیدها در استراحت: کمی صبر کن و دوباره امتحان کن (تلاش حساب نمی‌شود) */
+    if(pick.allCooling){
+      const wait = Math.min(12000, Math.max(800, (pick.waitMs || 1000) + 300));
+      console.warn("⏳ همه کلیدها در استراحت — انتظار " + (wait / 1000).toFixed(1) + " ثانیه و تلاش دوباره");
+      await sleep(wait);
+      continue;
+    }
+
+    attempt++;
     const key = pick.key, index = pick.index;
     const prov = PROVIDERS[pick.provider] || PROVIDERS.groq;
     const apiUrl = prov.url;
@@ -1189,7 +1199,7 @@ ${ocrText.trim()}
     if(!model){ console.warn("⚠️ مدل " + pick.provider + " تعیین نشده — رد شد"); continue; }
 
     try{
-      console.log("🔑 تلاش " + (attempt + 1) + "/" + MAX_ATTEMPTS + " — " + keyManager.labelFor(index) + " | " + (model || "بدون مدل"));
+      console.log("🔑 تلاش " + attempt + "/" + MAX_ATTEMPTS + " — " + keyManager.labelFor(index) + " | " + (model || "بدون مدل"));
       const __ctl = new AbortController();
       const __tm = setTimeout(() => __ctl.abort(), 30000);
       const res = await fetch(apiUrl + "/chat/completions", {
@@ -1259,12 +1269,12 @@ ${ocrText.trim()}
       return info;
 
     }catch(e){
-      console.error("خطا تلاش " + (attempt + 1) + ":", e.message);
+      console.error("خطا تلاش " + attempt + " (" + keyManager.labelFor(index) + "):", e.message);
       if(e.message && !e.message.includes("Rate limit")){
         /* اگر همین حالا استراحت طولانی‌تری ست شده، آن را خراب نکن */
         if(keyManager.exhausted[index] <= Date.now()) keyManager.markExhausted(index, 5000);
       }
-      if(attempt < MAX_ATTEMPTS - 1) await sleep(500);
+      if(attempt < MAX_ATTEMPTS - 1) await sleep(400 + Math.floor(Math.random() * 400));
     }
   }
 
