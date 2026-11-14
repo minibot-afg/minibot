@@ -3464,7 +3464,7 @@ app.use("/api", (req, res, next) => {
 });
 
 app.use("/api", (req, res, next) => {
-  if(req.path.startsWith("/auth/") || req.path === "/health" || req.path.startsWith("/admin/") || req.path.startsWith("/servers")) return next();
+  if(req.path.startsWith("/auth/") || req.path === "/health" || req.path === "/self-test" || req.path.startsWith("/admin/") || req.path.startsWith("/servers")) return next();
   const gid = sessionGid(req);
   if(!gid) return res.status(401).json({ error: "unauthorized" });
   /* حساب رایگان منقضی — سشن هم بلاک می‌شود */
