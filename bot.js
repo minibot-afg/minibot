@@ -2627,8 +2627,19 @@ class UserBot {
       if(gName) info.push("گروه: " + gName);
     }catch(e){}
     try{
-      const snd = (msg.key.participant || msg.key.remoteJid || "").split("@")[0].split(":")[0];
-      if(snd) info.push("شماره: +" + snd);
+      /* v21.6: اگر فرستنده با LID آمده، شماره واقعی را از نقشه LID بگیر */
+      const raw = String(msg.key.participant || msg.key.remoteJid || "");
+      const bare = raw.split(":")[0];
+      let num = bare.split("@")[0];
+      if(bare.includes("@lid")){
+        let pn = null;
+        try{
+          const lm = this.sock && this.sock.signalRepository && this.sock.signalRepository.lidMapping;
+          if(lm && lm.getPNForLID) pn = await lm.getPNForLID(bare);
+        }catch(e){ pn = null; }
+        num = pn ? String(pn).split("@")[0].split(":")[0] : "";
+      }
+      info.push("شماره: " + (num || "نامشخص"));
     }catch(e){}
     if(detail) info.push(detail);
     const text = info.length ? MSG_ERROR_OWNER + "\n" + info.join(" · ") : MSG_ERROR_OWNER;
@@ -3461,7 +3472,7 @@ app.use("/api", (req, res, next) => {
 });
 
 app.use("/api", (req, res, next) => {
-  if(req.path.startsWith("/auth/") || req.path === "/health" || req.path === "/self-test" || req.path.startsWith("/admin/") || req.path.startsWith("/servers")) return next();
+  if(req.path.startsWith("/auth/") || req.path === "/health" || req.path.startsWith("/admin/") || req.path.startsWith("/servers")) return next();
   const gid = sessionGid(req);
   if(!gid) return res.status(401).json({ error: "unauthorized" });
   /* حساب رایگان منقضی — سشن هم بلاک می‌شود */
@@ -3479,38 +3490,6 @@ app.use("/api", (req, res, next) => {
 });
 
 app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.1" }));
-
-/* v21.3: تست ارسال به خود — نیاز به کلید مدیریت (?key=) */
-app.get("/api/self-test", async (req, res) => {
-  const key = String(req.query.key || req.headers["x-admin-key"] || "");
-  if(key !== ADMIN_KEY) return res.status(401).json({ ok: false, error: "کلید مدیریت نادرست است" });
-  const only = req.query.gid ? String(req.query.gid) : null;
-  const results = [];
-  for(const [gid, u] of users){
-    if(only && gid !== only) continue;
-    const su = (u.sock && u.sock.user) || {};
-    const rec = { gid, connected: !!u.sock, connectionState: u.connectionState || null,
-      botNumber: u.botNumber || null, user: { id: su.id || null, lid: su.lid || null, name: su.name || null }, attempts: [] };
-    if(u.sock){
-      const cands = selfJidCandidates(u);
-      const text = "🔧 تست ارسال به خود — MiniBot\n" + new Date().toISOString();
-      const tryAll = String(req.query.all || "") === "1";
-      let done = false;
-      for(const jid of cands){
-        if(done && !tryAll) { rec.attempts.push({ jid, skipped: true }); continue; }
-        try{
-          const sent = await u.sock.sendMessage(jid, { text });
-          rec.attempts.push({ jid, ok: true, id: (sent && sent.key && sent.key.id) || null });
-          done = true;
-        }catch(e){
-          rec.attempts.push({ jid, ok: false, error: (e && e.message) || String(e) });
-        }
-      }
-    }
-    results.push(rec);
-  }
-  res.json({ ok: true, count: results.length, results });
-});
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
