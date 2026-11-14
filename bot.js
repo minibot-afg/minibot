@@ -63,21 +63,43 @@ const GROQ_KEYS = (process.env.GROQ_KEYS || "")
   for(const k of extra){ if(!GROQ_KEYS.includes(k)) GROQ_KEYS.push(k); }
 })();
 
-if(!GROQ_KEYS.length){
-  console.error("❌ GROQ_KEYS تنظیم نشده — هیچ کلید Groq در دسترس نیست؛ تا ست شدن این متغیر فیش‌ها خوانده نمی‌شوند.");
+/* v22: کلیدهای OpenRouter — فقط پشتیبان؛ وقتی همه‌ی کلیدهای Groq در استراحت باشند */
+const OPENROUTER_KEYS = (process.env.OPENROUTER_KEYS || "")
+  .split(",").map(k => k.trim()).filter(Boolean);
+const OPENROUTER_API_URL = process.env.OPENROUTER_API_URL || "https://openrouter.ai/api/v1";
+const OPENROUTER_VISION_MODEL = process.env.OPENROUTER_VISION_MODEL || "google/gemini-2.5-flash";
+
+if(!GROQ_KEYS.length && !OPENROUTER_KEYS.length){
+  console.error("❌ نه GROQ_KEYS و نه OPENROUTER_KEYS تنظیم شده — هیچ کلیدی نیست؛ فیش‌ها خوانده نمی‌شوند.");
+}
+if(OPENROUTER_KEYS.length){
+  console.log("🔀 پشتیبان OpenRouter فعال — " + OPENROUTER_KEYS.length + " کلید | مدل: " + OPENROUTER_VISION_MODEL);
 }
 
-/* استخر واحد: هر آیتم { provider, key } — گردش برابر بین همه */
-const KEYPOOL = GROQ_KEYS.map(k => ({ provider: "groq", key: k }));
+/* استخر واحد: هر آیتم { provider, key } — اول Groq، بعد OpenRouter (پشتیبان) */
+const KEYPOOL = GROQ_KEYS.map(k => ({ provider: "groq", key: k }))
+  .concat(OPENROUTER_KEYS.map(k => ({ provider: "openrouter", key: k })));
+
+/* ترتیب اولویت: هرچه زودتر در این آرایه، زودتر استفاده می‌شود */
+const PROVIDER_ORDER = ["groq", "openrouter"];
+
+const PROVIDERS = {
+  groq: { url: GROQ_API_URL, model: () => VISION_MODEL, headers: () => ({}) },
+  openrouter: {
+    url: OPENROUTER_API_URL,
+    model: () => OPENROUTER_VISION_MODEL,
+    headers: () => ({ "HTTP-Referer": "https://minibot.online", "X-Title": "MiniBot" })
+  }
+};
 
 const keyManager = {
   exhausted: new Array(KEYPOOL.length).fill(0),
-  cursor: 0,
-  cache: { totalKeys: KEYPOOL.length, active: KEYPOOL.length, cooling: 0, groq: GROQ_KEYS.length },
+  cursor: {}, /* v22: نشانگر جدا برای هر provider */
+  cache: { totalKeys: KEYPOOL.length, active: KEYPOOL.length, cooling: 0, groq: GROQ_KEYS.length, openrouter: OPENROUTER_KEYS.length },
   rpmPerKey: 30,
 
   init(){
-    console.log("🤖 حالت مستقیم — " + GROQ_KEYS.length + " کلید Groq = " + KEYPOOL.length + " کلید فعال");
+    console.log("🤖 حالت مستقیم — " + GROQ_KEYS.length + " کلید Groq + " + OPENROUTER_KEYS.length + " کلید OpenRouter = " + KEYPOOL.length + " کلید");
     this.refreshStatus();
     setInterval(() => this.refreshStatus(), 30 * 1000);
   },
@@ -86,26 +108,46 @@ const keyManager = {
     const now = Date.now();
     let active = 0, cooling = 0;
     for(const t of this.exhausted){ if(t > now) cooling++; else active++; }
-    this.cache = { totalKeys: KEYPOOL.length, active, cooling, groq: GROQ_KEYS.length };
+    this.cache = { totalKeys: KEYPOOL.length, active, cooling, groq: GROQ_KEYS.length, openrouter: OPENROUTER_KEYS.length };
   },
 
+  /* v22: اولویت provider-محور — Groq تا وقتی کلید سالم دارد، بعد OpenRouter */
   getNext(){
     const now = Date.now();
-    for(let i = 0; i < KEYPOOL.length; i++){
-      const idx = (this.cursor + i) % KEYPOOL.length;
-      if(this.exhausted[idx] <= now){
-        this.cursor = (idx + 1) % KEYPOOL.length;
-        return { key: KEYPOOL[idx].key, index: idx, provider: KEYPOOL[idx].provider };
+    for(const prov of PROVIDER_ORDER){
+      const idxs = [];
+      for(let i = 0; i < KEYPOOL.length; i++) if(KEYPOOL[i].provider === prov) idxs.push(i);
+      if(!idxs.length) continue;
+      const c = this.cursor[prov] || 0;
+      for(let n = 0; n < idxs.length; n++){
+        const p = (c + n) % idxs.length;
+        const idx = idxs[p];
+        if(this.exhausted[idx] <= now){
+          this.cursor[prov] = (p + 1) % idxs.length;
+          return { key: KEYPOOL[idx].key, index: idx, provider: prov };
+        }
       }
     }
-    return { key: KEYPOOL[0].key, index: 0, provider: KEYPOOL[0].provider };
+    /* همه در استراحت — زودترین کلید آزادشدنی */
+    let best = 0;
+    for(let i = 1; i < KEYPOOL.length; i++) if(this.exhausted[i] < this.exhausted[best]) best = i;
+    return { key: KEYPOOL[best].key, index: best, provider: KEYPOOL[best].provider, allCooling: true };
+  },
+
+  /* برچسب خوانا برای آمار: Groq #1 / OpenRouter #1 */
+  labelFor(index){
+    const p = KEYPOOL[index] && KEYPOOL[index].provider;
+    if(!p) return "Key #" + (index + 1);
+    let n = 0;
+    for(let i = 0; i <= index; i++) if(KEYPOOL[i].provider === p) n++;
+    return (p === "openrouter" ? "OpenRouter #" : "Groq #") + n;
   },
 
   /* فقط کلید Groq — برای detectModels (لیست مدل‌های Groq) */
   getNextGroq(){
     const now = Date.now();
     for(let i = 0; i < KEYPOOL.length; i++){
-      const idx = (this.cursor + i) % KEYPOOL.length;
+      const idx = i;
       if(KEYPOOL[idx].provider === "groq" && this.exhausted[idx] <= now){
         return { key: KEYPOOL[idx].key, index: idx };
       }
@@ -116,7 +158,7 @@ const keyManager = {
 
   markExhausted(index, waitMs){
     this.exhausted[index] = Date.now() + waitMs;
-    console.log("⏳ کلید " + (index + 1) + "/" + GROQ_KEYS.length + " → استراحت " + (waitMs / 1000).toFixed(1) + " ثانیه");
+    console.log("⏳ کلید " + this.labelFor(index) + " → استراحت " + (waitMs / 1000).toFixed(1) + " ثانیه");
   },
 
   markHealthy(index){
@@ -183,7 +225,10 @@ const receiptHealth = {
     console.log("📈 سلامت فیش‌ها: " + this.data.events.length + " رویداد ثبت‌شده");
   },
   save(){ try{ fs.writeFileSync(HEALTH_FILE, JSON.stringify(this.data)); }catch(e){} },
-  kName(provider, index){ return "Groq #" + (index + 1); },
+  kName(provider, index){
+    try{ if(keyManager && keyManager.labelFor) return keyManager.labelFor(index); }catch(e){}
+    return (provider === "openrouter" ? "OpenRouter #" : "Groq #") + (index + 1);
+  },
   /* هر خواندن vision — موفق یا خطا */
   noteRead(provider, index, ms, ok){
     const k = this.kName(provider, index);
@@ -217,7 +262,7 @@ const receiptHealth = {
       totals: this.data.totals,
       keys, banks: this.data.banks, days: this.data.days,
       events: this.data.events.slice(-150).reverse(),
-      keypool: { groq: keyManager.cache.groq || 0 }
+      keypool: { groq: keyManager.cache.groq || 0, openrouter: keyManager.cache.openrouter || 0 }
     };
   }
 };
@@ -1047,7 +1092,7 @@ function bankNameToKey(bank){
 }
 
 async function extractReceiptInfo(imageInput){
-  if(!GROQ_KEYS.length) throw new Error("GROQ_KEYS تنظیم نشده — هیچ کلید Groq موجود نیست");
+  if(!KEYPOOL.length) throw new Error("هیچ کلید هوش مصنوعی تنظیم نشده — GROQ_KEYS یا OPENROUTER_KEYS لازم است");
   /* ورودی: رشته base64 (سازگاری قدیمی) یا { buffer, base64 } */
   const imageData = typeof imageInput === "string"
     ? { base64: imageInput, buffer: null }
@@ -1130,24 +1175,30 @@ ${ocrText.trim()}
   if(bankNote) prompt += "\n\n🏦 راهنمای این بانک: " + bankNote;
   else prompt += "\n\n🏦 راهنمای بانک‌ها: اگر فیش Enpara بود SORGU NO همان شماره پیگیری است و مبلغ اصلی Tutar است. اگر Akbank بود مبلغ حواله (نه TOPLAM) را در amount بگذار و IBAN مقابل ALACAKLI HESAP NO مال گیرنده است. اگر Ziraat بود IBAN بالای رسید (زیر SAYIN) مال فرستنده است و Alacakli IBAN مال گیرنده و مبلغ اصلی Havale Tutari است نه ردیف Hesabinizdan.";
 
-  const MAX_ATTEMPTS = 6; // گیت‌وی خودش کلیدها را می‌چرخاند
+  /* v22: فرصت کافی برای رسیدن به پشتیبان OpenRouter */
+  const MAX_ATTEMPTS = Math.min(10, Math.max(6, KEYPOOL.length + 2));
+  let lastPick = null;
 
   for(let attempt = 0; attempt < MAX_ATTEMPTS; attempt++){
-    const { key, index } = keyManager.getNext();
-    const apiUrl = GROQ_API_URL;
-    const model = VISION_MODEL;
+    const pick = keyManager.getNext();
+    const key = pick.key, index = pick.index;
+    const prov = PROVIDERS[pick.provider] || PROVIDERS.groq;
+    const apiUrl = prov.url;
+    const model = prov.model();
+    lastPick = pick;
+    if(!model){ console.warn("⚠️ مدل " + pick.provider + " تعیین نشده — رد شد"); continue; }
 
     try{
-      console.log("🔑 تلاش " + (attempt + 1) + "/" + MAX_ATTEMPTS + " — Groq " + (VISION_MODEL || ""));
+      console.log("🔑 تلاش " + (attempt + 1) + "/" + MAX_ATTEMPTS + " — " + keyManager.labelFor(index) + " | " + (model || "بدون مدل"));
       const __ctl = new AbortController();
       const __tm = setTimeout(() => __ctl.abort(), 30000);
       const res = await fetch(apiUrl + "/chat/completions", {
         signal: __ctl.signal,
         method: "POST",
-        headers: {
+        headers: Object.assign({
           "Content-Type": "application/json",
           "Authorization": "Bearer " + key
-        },
+        }, prov.headers()),
         body: JSON.stringify({
           model: model,
           messages: [{
@@ -1178,6 +1229,12 @@ ${ocrText.trim()}
         continue;
       }
 
+      /* کلید نامعتبر یا بدون اعتبار → استراحت طولانی، نه ۵ ثانیه */
+      if(res.status === 401 || res.status === 402 || res.status === 403){
+        keyManager.markExhausted(index, 30 * 60 * 1000);
+        throw new Error(errMsg || ("کلید " + keyManager.labelFor(index) + " رد شد"));
+      }
+
       if(!res.ok) throw new Error(errMsg || "خطای هوش مصنوعی");
 
       keyManager.markHealthy(index);
@@ -1190,8 +1247,8 @@ ${ocrText.trim()}
 
       const info = JSON.parse(content);
       const __ms = Date.now() - __t0;
-      receiptHealth.noteRead("groq", index, __ms, true);
-      info._visionMeta = { provider: "groq", model: model, keyIndex: index, ms: __ms, attempts: attempt + 1 };
+      receiptHealth.noteRead(pick.provider, index, __ms, true);
+      info._visionMeta = { provider: pick.provider, model: model, key: keyManager.labelFor(index), ms: __ms, attempts: attempt + 1 };
       console.log("📄 اطلاعات استخراج‌شده (vision):");
       console.log("   مبلغ:", info.amount, info.currency);
       console.log("   تاریخ:", info.date, info.time);
@@ -1204,13 +1261,14 @@ ${ocrText.trim()}
     }catch(e){
       console.error("خطا تلاش " + (attempt + 1) + ":", e.message);
       if(e.message && !e.message.includes("Rate limit")){
-        keyManager.markExhausted(index, 5000);
+        /* اگر همین حالا استراحت طولانی‌تری ست شده، آن را خراب نکن */
+        if(keyManager.exhausted[index] <= Date.now()) keyManager.markExhausted(index, 5000);
       }
       if(attempt < MAX_ATTEMPTS - 1) await sleep(500);
     }
   }
 
-  receiptHealth.noteRead("groq", 0, Date.now() - __t0, false);
+  receiptHealth.noteRead(lastPick ? lastPick.provider : "groq", lastPick ? lastPick.index : 0, Date.now() - __t0, false);
   throw new Error("همه کلیدها تلاش شدن ولی موفق نشد");
 }
 
