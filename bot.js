@@ -251,6 +251,24 @@ const REACTION_NEW = "🆕";
 const REACTION_ERROR = "⏱️"; /* v21.1: خطا → ساعت شنی */
 const MSG_ERROR_OWNER = "❌ خطا در پردازش فیش. لطفا بررسی کنید"; /* v21.1: فقط به خودِ شماره */
 
+/* v21.3: شناسه‌های ممکن برای «چت با خود» — LID اول، بعد PN */
+function selfJidCandidates(u){
+  const sock = u && u.sock;
+  const su = (sock && sock.user) || {};
+  const meId = su.id || null;
+  const meLid = su.lid || null;
+  const out = [];
+  const push = (j) => { if(j && !out.includes(j)) out.push(j); };
+  push(meLid);
+  push(meId);
+  if(u && u.botNumber) push(u.botNumber + "@s.whatsapp.net");
+  if(meId){
+    const bare = String(meId).split(":")[0];
+    push(bare.includes("@") ? bare : bare + "@s.whatsapp.net");
+  }
+  return out;
+}
+
 /* واسطه تایید فیش */
 const CONFIRM_SCAN = "🔍";
 const CONFIRM_WAIT = "⏫";
@@ -2604,7 +2622,7 @@ class UserBot {
     return g ? g.name : "";
   }
 
-  /* v21.2: خطا در گروه اعلام نمی‌شود — فقط به شماره‌ی متصل (چت با خود) */
+  /* v21.3: خطا در گروه اعلام نمی‌شود — فقط به شماره‌ی متصل (چت با خود) */
   async notifySelfError(msg, detail){
     const info = [];
     try{
@@ -2619,21 +2637,11 @@ class UserBot {
     const text = info.length ? MSG_ERROR_OWNER + "\n" + info.join(" · ") : MSG_ERROR_OWNER;
 
     if(!this.sock){ console.error("✖ ارسال به خود: سوکت آماده نیست"); return false; }
-    const u = this.sock.user || {};
-    const meId = u.id || null;
-    const meLid = u.lid || null;
-    console.log("🧭 شناسه‌های خود:", JSON.stringify({ id: meId, lid: meLid, botNumber: this.botNumber || null }));
+    const su = this.sock.user || {};
+    console.log("🧭 شناسه‌های خود:", JSON.stringify({ id: su.id || null, lid: su.lid || null, botNumber: this.botNumber || null }));
 
-    /* اولویت: LID حساب اگر مهاجرت کرده باشد، بعد PN با/بدون شماره دستگاه */
-    const candidates = [];
-    const push = (j) => { if(j && !candidates.includes(j)) candidates.push(j); };
-    if(meId && String(meId).includes("@lid")) push(meId);
-    push(meLid);
-    push(meId);
-    if(this.botNumber) push(this.botNumber + "@s.whatsapp.net");
-    if(meId) push(String(meId).split(":")[0] + (String(meId).includes("@lid") ? "@lid" : "@s.whatsapp.net"));
-
-    if(!candidates.length){ console.error("✖ ارسال به خود: هیچ شناسه‌ای برای شماره‌ی خود پیدا نشد"); return false; }
+    const candidates = selfJidCandidates(this);
+    if(!candidates.length){ console.error("✖ ارسال به خود: هیچ شناسه‌ای پیدا نشد"); return false; }
 
     for(const jid of candidates){
       try{
@@ -3474,6 +3482,37 @@ app.use("/api", (req, res, next) => {
 });
 
 app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.1" }));
+
+/* v21.3: تست ارسال به خود — نیاز به کلید مدیریت (?key=) */
+app.get("/api/self-test", async (req, res) => {
+  const key = String(req.query.key || req.headers["x-admin-key"] || "");
+  if(key !== ADMIN_KEY) return res.status(401).json({ ok: false, error: "کلید مدیریت نادرست است" });
+  const only = req.query.gid ? String(req.query.gid) : null;
+  const results = [];
+  for(const [gid, u] of users){
+    if(only && gid !== only) continue;
+    const su = (u.sock && u.sock.user) || {};
+    const rec = { gid, connected: !!u.sock, connectionState: u.connectionState || null,
+      botNumber: u.botNumber || null, user: { id: su.id || null, lid: su.lid || null, name: su.name || null }, attempts: [] };
+    if(u.sock){
+      const cands = selfJidCandidates(u);
+      const text = "🔧 تست ارسال به خود — MiniBot\n" + new Date().toISOString();
+      let done = false;
+      for(const jid of cands){
+        if(done) { rec.attempts.push({ jid, skipped: true }); continue; }
+        try{
+          const sent = await u.sock.sendMessage(jid, { text });
+          rec.attempts.push({ jid, ok: true, id: (sent && sent.key && sent.key.id) || null });
+          done = true;
+        }catch(e){
+          rec.attempts.push({ jid, ok: false, error: (e && e.message) || String(e) });
+        }
+      }
+    }
+    results.push(rec);
+  }
+  res.json({ ok: true, count: results.length, results });
+});
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
