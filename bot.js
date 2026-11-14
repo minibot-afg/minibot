@@ -2604,26 +2604,48 @@ class UserBot {
     return g ? g.name : "";
   }
 
-  /* v21.1: خطا در گروه اعلام نمی‌شود — فقط به شماره‌ی متصل (چت با خود) */
+  /* v21.2: خطا در گروه اعلام نمی‌شود — فقط به شماره‌ی متصل (چت با خود) */
   async notifySelfError(msg, detail){
+    const info = [];
     try{
-      if(!this.sock || !this.sock.user) return false;
-      const selfJid = this.sock.user.id || (this.botNumber + "@s.whatsapp.net");
-      const info = [];
+      const gName = this.groupNameOf(msg.key.remoteJid) || msg.key.remoteJid;
+      if(gName) info.push("گروه: " + gName);
+    }catch(e){}
+    try{
+      const snd = (msg.key.participant || msg.key.remoteJid || "").split("@")[0].split(":")[0];
+      if(snd) info.push("شماره: +" + snd);
+    }catch(e){}
+    if(detail) info.push(detail);
+    const text = info.length ? MSG_ERROR_OWNER + "\n" + info.join(" · ") : MSG_ERROR_OWNER;
+
+    if(!this.sock){ console.error("✖ ارسال به خود: سوکت آماده نیست"); return false; }
+    const u = this.sock.user || {};
+    const meId = u.id || null;
+    const meLid = u.lid || null;
+    console.log("🧭 شناسه‌های خود:", JSON.stringify({ id: meId, lid: meLid, botNumber: this.botNumber || null }));
+
+    /* اولویت: LID حساب اگر مهاجرت کرده باشد، بعد PN با/بدون شماره دستگاه */
+    const candidates = [];
+    const push = (j) => { if(j && !candidates.includes(j)) candidates.push(j); };
+    if(meId && String(meId).includes("@lid")) push(meId);
+    push(meLid);
+    push(meId);
+    if(this.botNumber) push(this.botNumber + "@s.whatsapp.net");
+    if(meId) push(String(meId).split(":")[0] + (String(meId).includes("@lid") ? "@lid" : "@s.whatsapp.net"));
+
+    if(!candidates.length){ console.error("✖ ارسال به خود: هیچ شناسه‌ای برای شماره‌ی خود پیدا نشد"); return false; }
+
+    for(const jid of candidates){
       try{
-        const gName = this.groupNameOf(msg.key.remoteJid) || msg.key.remoteJid;
-        if(gName) info.push("گروه: " + gName);
-      }catch(e){}
-      try{
-        const snd = (msg.key.participant || msg.key.remoteJid || "").split("@")[0].split(":")[0];
-        if(snd) info.push("شماره: +" + snd);
-      }catch(e){}
-      if(detail) info.push(detail);
-      const text = info.length ? MSG_ERROR_OWNER + "\n" + info.join(" · ") : MSG_ERROR_OWNER;
-      await this.sock.sendMessage(selfJid, { text });
-      console.log("📩 خطا به شماره‌ی خود ارسال شد");
-      return true;
-    }catch(e){ console.error("خطا ارسال به خود:", e.message); return false; }
+        const sent = await this.sock.sendMessage(jid, { text });
+        console.log("📩 خطا به خود ارسال شد | jid:", jid, "| id:", (sent && sent.key && sent.key.id) || "-");
+        return true;
+      }catch(e){
+        console.error("✖ ارسال به خود ناموفق | jid:", jid, "| خطا:", (e && e.message) || e);
+      }
+    }
+    console.error("✖ ارسال به خود: همه‌ی مسیرها ناموفق بودند");
+    return false;
   }
 
   async sendReaction(msg, emoji){
