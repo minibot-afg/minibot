@@ -266,6 +266,10 @@ const receiptHealth = {
 };
 
 const QUEUE_DELAY_MS = 500;
+/* v22: ثبت دستی فیش از پنل — سقف هم‌زمانی سراسری تا رم مثل مسیر واتساپ نترکد */
+let manualActive = 0;
+const MANUAL_MAX_CONCURRENT = 2;
+const MANUAL_RAW_MAX = 6 * 1024 * 1024;
 const IMAGE_MAX_DIMENSION = 1400;
 
 const COMPARE_FIELDS = [
@@ -887,14 +891,9 @@ try{
   console.warn("⚠️ sharp نصب نیست — فشرده‌سازی کار نمی‌کنه");
 }
 
-async function downloadImage(sock, msg){
-  try{
-    const buffer = await downloadMediaMessage(
-      msg, "buffer", {},
-      { logger: pino({ level: "silent" }), reuploadRequest: sock.updateMediaMessage }
-    );
-
-    let mimetype = msg.message?.imageMessage?.mimetype || "image/jpeg";
+/* v22: ساخت imageData از بافر خام — مشترک بین واتساپ و ثبت دستی از پنل */
+async function imageDataFromBuffer(buffer, mimetypeIn){
+    let mimetype = mimetypeIn || "image/jpeg";
     let finalBuffer = buffer;
 
     if(sharp){
@@ -926,6 +925,15 @@ async function downloadImage(sock, msg){
       base64: `data:${mimetype};base64,${finalBuffer.toString("base64")}`,
       hash: fileHash
     };
+}
+
+async function downloadImage(sock, msg){
+  try{
+    const buffer = await downloadMediaMessage(
+      msg, "buffer", {},
+      { logger: pino({ level: "silent" }), reuploadRequest: sock.updateMediaMessage }
+    );
+    return await imageDataFromBuffer(buffer, msg.message?.imageMessage?.mimetype || "image/jpeg");
   }catch(e){
     console.error("downloadImage:", e.message);
     return null;
@@ -1014,14 +1022,10 @@ async function pdfToJpegsPoppler(pdfBuffer, dpi = PDF_RENDER_DPI){
   }
 }
 
-async function downloadPdf(sock, msg){
+/* v22: رندر PDF از بافر خام — مشترک بین واتساپ و ثبت دستی از پنل */
+async function pdfDataFromBuffer(buffer){
   const startedAt = Date.now();
   try{
-    const buffer = await downloadMediaMessage(
-      msg, "buffer", {},
-      { logger: pino({ level: "silent" }), reuploadRequest: sock.updateMediaMessage }
-    );
-
     if(buffer.length > MAX_PDF_SIZE) throw new Error("PDF خیلی بزرگه");
 
     /* v18: هش روی بایت خام خود PDF (قبل از رندر pdfium) */
@@ -1067,6 +1071,19 @@ async function downloadPdf(sock, msg){
       totalPages: rendered.totalPages,
       hash: fileHash
     };
+  }catch(e){
+    console.error("pdfDataFromBuffer:", e.message);
+    return null;
+  }
+}
+
+async function downloadPdf(sock, msg){
+  try{
+    const buffer = await downloadMediaMessage(
+      msg, "buffer", {},
+      { logger: pino({ level: "silent" }), reuploadRequest: sock.updateMediaMessage }
+    );
+    return await pdfDataFromBuffer(buffer);
   }catch(e){
     console.error("downloadPdf:", e.message);
     return null;
@@ -2824,6 +2841,49 @@ class UserBot {
     return { status: "saved", id };
   }
 
+  /* v22: ثبت دستی فیش از پنل — همان مسیر handleReceipt
+     (هش فایل، تشخیص تکراری، راستی‌آزمایی و ذخیره) بدون نیاز به واتساپ */
+  async handleManualReceipt(buffer, mimetype, isPdf){
+    /* فایل غیرقابل‌خواندن را قبل از مصرف کردیت AI رد کن */
+    if(!isPdf && sharp){
+      try{ await sharp(buffer).metadata(); }
+      catch(e){ return { ok: false, status: "error", error: "این فایل عکس معتبر نیست" }; }
+    }
+    let media = null;
+    try{
+      media = isPdf ? await pdfDataFromBuffer(buffer) : await imageDataFromBuffer(buffer, mimetype);
+    }catch(e){
+      console.error("handleManualReceipt:", e.message);
+      return { ok: false, status: "error", error: "خواندن فایل ناموفق بود" };
+    }
+    if(!media) return { ok: false, status: "error", error: "خواندن فایل ناموفق بود" };
+
+    let r;
+    try{
+      r = await this.handleReceipt(media, "پنل (دستی)", "manual", null);
+    }catch(e){
+      console.error("handleManualReceipt:", e.message);
+      return { ok: false, status: "error", error: "خطا در پردازش فیش" };
+    }
+    if(!r) return { ok: false, status: "error", error: "خطا در پردازش فیش" };
+
+    if(r.status === "saved") return { ok: true, status: "saved", id: r.id, message: "فیش ثبت شد" };
+    if(r.status === "duplicate"){
+      const md = (r.matched && r.matched.data) || {};
+      return {
+        ok: true, status: "duplicate", message: "این فیش قبلاً ثبت شده است",
+        matched: {
+          date: (r.matched && r.matched.timestamp) || 0,
+          amount: md.amount || "", currency: md.currency || "",
+          trackingNo: md.trackingNo || "", layer: r.layer || ""
+        }
+      };
+    }
+    if(r.status === "not_receipt")
+      return { ok: false, status: "not_receipt", error: "این فایل فیش بانکی به نظر نمی‌رسد" };
+    return { ok: false, status: r.status || "error", error: r.message || "خطا در خواندن فیش" };
+  }
+
   async processReceiptTask(msg, msgType, senderNumber){
     if(!adminOverrides(this.gid).allowDup) return; /* بخش قفل است — پردازش متوقف، اتصال واتساپ پابرجا */
     try{
@@ -3816,6 +3876,46 @@ app.get("/api/keys", async (req, res) => {
 });
 
 app.get("/api/receipts", (req, res) => res.json({ receipts: req.user.getReceiptsForPanel() }));
+
+/* v22: ثبت دستی فیش — فایل از گوشی کاربر مستقیم به ربات
+   همین مسیر تشخیص تکراری واتساپ را طی می‌کند تا اگر بعداً همان فیش در گروه آمد، تکراری اعلام شود */
+app.post("/api/receipts/manual", async (req, res) => {
+  try{
+    const u = req.user;
+    let raw = String((req.body && (req.body.file || req.body.image)) || "");
+    let mimetype = String((req.body && req.body.mimetype) || "");
+    if(!raw) return res.status(400).json({ ok: false, error: "فایلی انتخاب نشد" });
+
+    const dm = /^data:([^;,]+);base64,([\s\S]+)$/.exec(raw);
+    if(dm){ mimetype = dm[1]; raw = dm[2]; }
+    raw = raw.replace(/\s+/g, "");
+    if(!raw || raw.length > 9 * 1024 * 1024)
+      return res.status(413).json({ ok: false, error: "حجم فایل زیاد است (حداکثر ۶ مگابایت)" });
+
+    let buffer = null;
+    try{ buffer = Buffer.from(raw, "base64"); }catch(e){ buffer = null; }
+    if(!buffer || !buffer.length) return res.status(400).json({ ok: false, error: "فایل نامعتبر است" });
+
+    if(planInfo(u.gid).expired) return res.status(403).json({ ok: false, error: "پلن شما منقضی شده است" });
+
+    const isPdf = /pdf/i.test(mimetype) || buffer.slice(0, 4).toString() === "%PDF";
+    const rawLimit = isPdf ? Math.min(MAX_PDF_SIZE, MANUAL_RAW_MAX) : MANUAL_RAW_MAX;
+    if(buffer.length > rawLimit)
+      return res.status(413).json({ ok: false, error: isPdf ? "حجم PDF بیش از حد مجاز است" : "حجم عکس بیش از حد مجاز است" });
+
+    if(manualActive >= MANUAL_MAX_CONCURRENT)
+      return res.status(429).json({ ok: false, error: "چند فیش دستی هم‌زمان در حال پردازش است؛ چند لحظه بعد دوباره تلاش کن" });
+
+    manualActive++;
+    try{
+      const out = await u.handleManualReceipt(buffer, mimetype, isPdf);
+      return res.json(out);
+    }finally{ manualActive--; }
+  }catch(e){
+    console.error("manual receipt:", e.message);
+    return res.status(500).json({ ok: false, error: "خطا در پردازش فیش" });
+  }
+});
 
 /* v9.8.9: عکس نمایه گروه — با کش حافظه (۱۲ ساعت)؛ اگر عکس نبود 404 و پنل حرف اول را نشان می‌دهد */
 app.get("/api/group-pic", async (req, res) => {
