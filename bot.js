@@ -23,8 +23,7 @@ const {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestWaWebVersion,
-  downloadMediaMessage,
-  downloadContentFromMessage
+  downloadMediaMessage
 } = require("@whiskeysockets/baileys");
 const { Boom } = require("@hapi/boom");
 const pino = require("pino");
@@ -2170,7 +2169,7 @@ class UserBot {
     };
 
     /* v10.6: کاربر تازه‌کار با قابلیت‌ها خاموش شروع می‌کند؛ خودش روشن می‌کند */
-    this.runtimeConfig = { targetGroups: [], allowedNumbers: [], enabled: false, vvEnabled: false }; /* v12.3: همه گزینه‌ها پیش‌فرض خاموش */
+    this.runtimeConfig = { targetGroups: [], allowedNumbers: [], enabled: false }; /* v12.3: همه گزینه‌ها پیش‌فرض خاموش */
     this.receipts = { list: [] };
     this.receiptHashes = new Map(); /* v18: هش فایل → رکورد فیش */
     this.receiptsArchive = []; /* v10.7: آرشیو قدیمی receipts.json — فقط‌خواندنی */
@@ -2246,12 +2245,6 @@ class UserBot {
       delete this.runtimeConfig.targetGroupJid;
       delete this.runtimeConfig.targetGroupName;
       this.runtimeConfig.targetGroups = this.runtimeConfig.targetGroups || [];
-      /* v12.3: بازگشت یک‌باره همه گزینه‌ها به پیش‌فرض خاموش (فقط یک بار اجرا می‌شود) */
-      if(this.runtimeConfig.featureDefaultsV !== 3){
-        this.runtimeConfig.vvEnabled = false;
-        this.runtimeConfig.featureDefaultsV = 3;
-        this.saveConfig();
-      }
     }catch(e){ console.error("loadConfig:", e.message); }
   }
 
@@ -2576,62 +2569,6 @@ class UserBot {
           const baseGid = this.gid; /* رفع باگ: baseGid تعریف نشده بود و پردازش هر پیام تصویری خطا می‌داد */
           const pInfo = planInfo(baseGid);
           if(pInfo.expired) continue;
-
-          /* v12.2: فرمان .vv — باز کردن عکس/ویدیوی «یک‌بارمصرف» با ریپلای؛ گروه و چت شخصی؛
-             کلید مستقل در تب امکانات + محافظ ۶۰ثانیه‌ای تا صف هرگز قفل نشود */
-          {
-            const rawText = String(msg.message?.conversation || msg.message?.extendedTextMessage?.text || "").trim();
-            if(rawText === ".vv" &&
-               !rJid.endsWith("@broadcast") && !rJid.endsWith("@newsletter")){
-              if(!featureAllowed(this.gid, "vv")) continue; /* بی‌اجازه: سکوت مطلق، مثل اینکه فرمانی نیست */
-              if(this.runtimeConfig.vvEnabled === false) continue;
-              const isGroup = rJid.endsWith("@g.us");
-              let vvOk = true;
-              if(isGroup){
-                if(!this.runtimeConfig.enabled) vvOk = false;
-                else if(!this.runtimeConfig.targetGroups.some(t => t.jid === rJid)) vvOk = false;
-                else if(this.runtimeConfig.allowedNumbers.length > 0){
-                  const sn = (msg.key.participant || rJid).split("@")[0].split(":")[0];
-                  if(!this.runtimeConfig.allowedNumbers.includes(sn)) vvOk = false;
-                }
-              }
-              if(vvOk){
-                this.enqueueTask(async () => {
-                  try{
-                    await Promise.race([
-                      (async () => {
-                        const q = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage || {};
-                        let media = null, kind = null;
-                        for(const w of [q, q.viewOnceMessage, q.viewOnceMessageV2, q.viewOnceMessageV3, q.viewOnceMessageV2Extension]){
-                          if(!w) continue;
-                          for(const k of ["image", "video"]){
-                            /* v12.2: مدیا در wrapper زیر message تودرتو است (رفع باگ اصلی کارنکردن .vv) */
-                            const m = w[k + "Message"] || (w.message && w.message[k + "Message"]);
-                            if(m){ media = m; kind = k; break; }
-                          }
-                          if(media) break;
-                        }
-                        const isVO = !media ? false
-                          : !!(media.viewOnce || media.viewOnceV2 || media.viewOnceV3) || !!(q.viewOnceMessage || q.viewOnceMessageV2 || q.viewOnceMessageV3);
-                        if(!media || !isVO) return; /* بی‌صدا: هیچ پاسخ متنی ارسال نمی‌شود */
-                        const stream = await downloadContentFromMessage(media, kind);
-                        let buffer = Buffer.alloc(0);
-                        for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
-                        await sock.sendMessage(rJid,
-                          kind === "image" ? { image: buffer } : { video: buffer },
-                          { quoted: msg });
-                        console.log("👁 [" + this.gid.slice(0, 10) + "] .vv: " + kind + " باز شد");
-                      })(),
-                      new Promise((_, rej) => setTimeout(() => rej(new Error("60s timeout")), 60000))
-                    ]);
-                  }catch(e){
-                    console.error(".vv:", e.message); /* بی‌صدا: خطا فقط در لاگ سرور */
-                  }
-                });
-                continue;
-              }
-            }
-          }
 
           /* جریان واسطه تایید فیش — مستقل از ربات اصلی */
           const hasVerifierTarget = (this.confirmCfg.ownerJid || (this.confirmCfg.verifierGroups || []).length > 0);
@@ -3115,9 +3052,7 @@ function adminOverrides(gid){
 }
 /* v12.3: دسترسی امکانات هر کاربر — فقط از پنل مدیریت تعیین می‌شود
    کاربر بدون اجازه: هیچ اثری از امکانات نیست — گزینه مخفی و فرمان کاملاً بی‌صدا */
-const FEATURE_CATALOG = [
-  { id: "vv", name: "باز کردن پیام یک‌بارمصرف (.vv)" }
-];
+const FEATURE_CATALOG = []; /* v24: فعلاً هیچ امکان اختیاری‌ای وجود ندارد */
 function featureAllowed(gid, id){
   const rec = adminState.users[gid];
   return !!(rec && rec.features && rec.features[id] === true);
@@ -4022,15 +3957,6 @@ app.post("/api/toggle", (req, res) => {
   /* v19: قابلیت‌ها مستقل هستند و هیچ محدودیتی ندارند */
   u.saveConfig(); u.broadcastState();
   res.json({ ok: true });
-});
-
-/* v12.2: کلید مستقل فرمان .vv (تب امکانات) */
-app.post("/api/vv/toggle", (req, res) => {
-  const u = req.user;
-  if(!featureAllowed(u.gid, "vv")) return res.status(403).json({ ok: false }); /* بی‌اجازه: بدون پیام */
-  u.runtimeConfig.vvEnabled = !!req.body.enabled;
-  u.saveConfig(); u.broadcastState();
-  res.json({ ok: true, vvEnabled: u.runtimeConfig.vvEnabled });
 });
 
 app.post("/api/refresh-groups", async (req, res) => {
