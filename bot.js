@@ -2180,6 +2180,8 @@ class UserBot {
       ownerName: "",
       sourceGroups: [],
       verifierGroups: [], /* v9.8.8: گروه‌های تأیید کننده — [{jid, name}] */
+      verifierGroupSettings: {}, /* v25: تنظیمات هر گروه تأیید کننده — jid → {mode:"all"|"selected", reactors:[jid]} */
+      memberNames: {}, /* v25: کش نام اعضای گروه — jid → pushName (فقط برای نمایش) */
       contacts: {},
       queue: {}
     };
@@ -2373,6 +2375,7 @@ class UserBot {
       ownerName: this.confirmCfg.ownerName,
       sourceGroups: this.confirmCfg.sourceGroups,
       verifierGroups: this.confirmCfg.verifierGroups || [],
+      verifierGroupSettings: this.confirmCfg.verifierGroupSettings || {},
       pending: queue.filter(q => !q.answered).length,
       queue: queue.slice(-30).reverse(),
       contacts
@@ -2531,15 +2534,37 @@ class UserBot {
             }
           }
 
+          /* v25: کش نام اعضای گروه — فقط برای نمایش در تنظیمات گروه تأیید کننده */
+          if(rJid.endsWith("@g.us") && msg.key.participant && msg.pushName && !msg.key.fromMe){
+            if(!this.confirmCfg.memberNames) this.confirmCfg.memberNames = {};
+            if(this.confirmCfg.memberNames[msg.key.participant] !== msg.pushName){
+              this.confirmCfg.memberNames[msg.key.participant] = msg.pushName;
+              this.saveConfirm();
+            }
+          }
+
           /* ری‌اکشن روی فیش فورواردشده → انتقال به گروه
              (شناسایی فقط با id پیام ردیابی‌شده — چنین id فقط در چت تأیید کننده وجود دارد) */
           const rMsg = msg.message?.reactionMessage;
           /* v9.8.8: ری‌اکشن از چت شخصی تأیید کننده یا از هر عضو گروه تأیید کننده */
           if(rMsg && rMsg.text && !rJid.endsWith("@broadcast") && !msg.key.fromMe){
-            const inVerifierGroup = rJid.endsWith("@g.us") &&
-              (this.confirmCfg.verifierGroups || []).some(v => v.jid === rJid);
+            const vGroup = rJid.endsWith("@g.us")
+              ? (this.confirmCfg.verifierGroups || []).find(v => v.jid === rJid) : null;
+            const inVerifierGroup = !!vGroup;
             const entry = this.confirmCfg.queue[rMsg.key?.id];
-            if(entry && (inVerifierGroup || !rJid.endsWith("@g.us"))){
+            /* v25: محدودیت اعضا — اگر گروه روی «اعضای انتخاب‌شده» باشد، فقط ری‌اکشن همان اعضا قبول می‌شود */
+            const reactorJid = msg.key.participant || rJid;
+            let reactorAllowed = true;
+            if(inVerifierGroup){
+              const vSet = (this.confirmCfg.verifierGroupSettings || {})[rJid];
+              if(vSet && vSet.mode === "selected"){
+                reactorAllowed = (vSet.reactors || []).some(x => sameNum(x, reactorJid));
+              }
+            }
+            if(entry && inVerifierGroup && !reactorAllowed){
+              console.log("🚫 تایید: ری‌اکشن این عضو پذیرفته نیست — نادیده گرفته شد | گروه:", vGroup.name || rJid, "| عضو:", reactorJid.split("@")[0].split(":")[0]);
+            }
+            if(entry && reactorAllowed && (inVerifierGroup || !rJid.endsWith("@g.us"))){
               entry.answered = true;
               entry.answer = rMsg.text;
               entry.answeredBy = msg.key.participant || rJid;
@@ -3045,6 +3070,11 @@ let adminState = { users: {}, defaults: { allowDup: false, allowConfirm: false }
 function adminDefaults(){
   /* سیاست حذف شد — پیش‌فرض: آزاد */
   return { allowDup: true, allowConfirm: true };
+}
+/* v25: مقایسه شماره‌ها مستقل از فرمت jid (:device / @lid / @s.whatsapp.net) */
+function sameNum(a, b){
+  const n = x => String(x || "").split("@")[0].split(":")[0];
+  return !!n(a) && n(a) === n(b);
 }
 function adminOverrides(gid){
   /* سیاست حذف شد — هر دو قابلیت برای همه کاربران کاملاً آزاد است */
@@ -4049,6 +4079,56 @@ app.post("/api/confirm/verifier-groups-clear", (req, res) => {
   u.confirmCfg.verifierGroups = [];
   u.saveConfirm(); u.broadcastState();
   res.json({ ok: true });
+});
+
+/* v25: اعضای گروه تأیید کننده + تنظیم ری‌اکشن‌های پذیرفته‌شده */
+app.get("/api/confirm/group-members", async (req, res) => {
+  const u = req.user;
+  if(!adminOverrides(u.gid).allowConfirm) return res.status(403).json({ ok: false, error: "بخش فیش به تأیید برای شما فعال نیست" });
+  const jid = String(req.query.jid || "");
+  if(!jid || !jid.endsWith("@g.us")) return res.json({ ok: false, error: "jid گروه لازم است" });
+  const vg = (u.confirmCfg.verifierGroups || []).find(v => v.jid === jid) || {};
+  const vSet = (u.confirmCfg.verifierGroupSettings || {})[jid] || {};
+  let members = [];
+  try{
+    if(!u.sock || u.connectionState !== "connected") return res.json({ ok: false, error: "واتساپ متصل نیست" });
+    const meta = await u.sock.groupMetadata(jid);
+    const names = u.confirmCfg.memberNames || {};
+    members = (meta.participants || []).map(p => ({
+      jid: p.id,
+      number: p.id.split("@")[0].split(":")[0],
+      name: names[p.id] || "",
+      admin: !!p.admin
+    }));
+    members.sort((x, y) => String(x.name || x.number).localeCompare(String(y.name || y.number)));
+  }catch(e){
+    return res.json({ ok: false, error: "دریافت اعضای گروه ناموفق بود: " + e.message });
+  }
+  res.json({
+    ok: true,
+    jid,
+    name: vg.name || "",
+    mode: vSet.mode === "selected" ? "selected" : "all",
+    reactors: vSet.reactors || [],
+    members
+  });
+});
+
+app.post("/api/confirm/verifier-group-reactors", (req, res) => {
+  const u = req.user;
+  if(!adminOverrides(u.gid).allowConfirm) return res.status(403).json({ ok: false, error: "بخش فیش به تأیید برای شما فعال نیست" });
+  const { jid, mode, reactors } = req.body || {};
+  if(!jid || !jid.endsWith("@g.us")) return res.json({ ok: false, error: "jid گروه لازم است" });
+  const vg = (u.confirmCfg.verifierGroups || []).find(v => v.jid === jid);
+  if(!vg) return res.json({ ok: false, error: "این گروه در فهرست تأیید کننده نیست" });
+  if(!u.confirmCfg.verifierGroupSettings) u.confirmCfg.verifierGroupSettings = {};
+  const list = Array.isArray(reactors) ? reactors.filter(x => typeof x === "string" && x).slice(0, 500) : [];
+  u.confirmCfg.verifierGroupSettings[jid] = {
+    mode: mode === "selected" ? "selected" : "all",
+    reactors: list
+  };
+  u.saveConfirm(); u.broadcastState();
+  res.json({ ok: true, mode: u.confirmCfg.verifierGroupSettings[jid].mode, count: list.length });
 });
 
 app.post("/api/confirm/add-contact", (req, res) => {
