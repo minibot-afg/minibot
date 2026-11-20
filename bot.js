@@ -2591,6 +2591,66 @@ class UserBot {
             }
           }
 
+          /* v27: ریپلای روی فیش فورواردشده → همان ریپلای در گروه فرستنده (ریپلای روی همان فیش) */
+          const qCtx = msg.message?.extendedTextMessage?.contextInfo
+            || msg.message?.imageMessage?.contextInfo
+            || msg.message?.videoMessage?.contextInfo
+            || msg.message?.documentMessage?.contextInfo
+            || msg.message?.audioMessage?.contextInfo;
+          const quotedId = qCtx?.stanzaId;
+          if(quotedId && !msg.key.fromMe && !rJid.endsWith("@broadcast")){
+            const qEntry = this.confirmCfg.queue[quotedId];
+            const qText = String(
+              msg.message?.conversation
+              || msg.message?.extendedTextMessage?.text
+              || msg.message?.imageMessage?.caption
+              || msg.message?.videoMessage?.caption
+              || msg.message?.documentMessage?.caption
+              || ""
+            ).trim();
+            if(qEntry && qText){
+              if(!Array.isArray(qEntry.replyIds)) qEntry.replyIds = [];
+              const qMsgId = msg.key.id || "";
+              if(!qMsgId || !qEntry.replyIds.includes(qMsgId)){
+                const qVGroup = rJid.endsWith("@g.us")
+                  ? (this.confirmCfg.verifierGroups || []).find(v => v.jid === rJid) : null;
+                const qOwnerPn = this.confirmCfg.ownerJid ? (this.confirmCfg.lidPn || {})[rJid] : null;
+                const qIsOwnerChat = !!this.confirmCfg.ownerJid &&
+                  (this.confirmCfg.ownerJid === rJid || sameNum(this.confirmCfg.ownerJid, rJid) || sameNum(this.confirmCfg.ownerJid, qOwnerPn));
+                const qReplierJid = msg.key.participant || rJid;
+                let qAllowed = true;
+                if(qVGroup){
+                  const qSet = (this.confirmCfg.verifierGroupSettings || {})[rJid];
+                  if(qSet && qSet.mode === "selected"){
+                    qAllowed = (qSet.reactors || []).some(x => sameNum(x, qReplierJid));
+                  }
+                }
+                if((qVGroup || qIsOwnerChat) && qAllowed){
+                  const qName = msg.pushName || (this.confirmCfg.memberNames || {})[qReplierJid] || "";
+                  try{
+                    await sock.sendMessage(qEntry.origJid, {
+                      text: qText,
+                      quoted: buildQuoted({
+                        remoteJid: qEntry.origJid, id: qEntry.origId, fromMe: false,
+                        participant: qEntry.participant || undefined
+                      })
+                    });
+                    if(qMsgId) qEntry.replyIds.push(qMsgId);
+                    if(qEntry.replyIds.length > 20) qEntry.replyIds = qEntry.replyIds.slice(-20);
+                    if(!Array.isArray(qEntry.replies)) qEntry.replies = [];
+                    qEntry.replies.push({ text: qText, by: qName || qReplierJid.split("@")[0].split(":")[0], jid: qReplierJid, ts: Date.now() });
+                    if(qEntry.replies.length > 10) qEntry.replies = qEntry.replies.slice(-10);
+                    this.saveConfirm();
+                    this.broadcastState();
+                    console.log("↩️ تایید: ریپلای تأیید کننده به گروه فرستنده منتقل شد | گروه:", qEntry.group, "| از:", qName || qReplierJid.split("@")[0].split(":")[0]);
+                  }catch(e){ console.error("انتقال ریپلای:", e.message); }
+                }else if(qVGroup || qIsOwnerChat){
+                  console.log("🚫 تایید: ریپلای این عضو پذیرفته نیست — نادیده گرفته شد | عضو:", qReplierJid.split("@")[0].split(":")[0]);
+                }
+              }
+            }
+          }
+
           /* از اینجا به بعد فقط پیام‌های جدید (notify) */
           if(type !== "notify") continue;
 
