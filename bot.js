@@ -816,7 +816,7 @@ function getMessageType(msg){
   return "unknown";
 }
 
-function buildQuoted(msgKey){
+function buildQuoted(msgKey, previewText){
   return {
     key: {
       remoteJid: msgKey.remoteJid,
@@ -824,7 +824,7 @@ function buildQuoted(msgKey){
       id: msgKey.id,
       participant: msgKey.participant || undefined
     },
-    message: { conversation: "." }
+    message: { conversation: previewText || "." }
   };
 }
 
@@ -2628,12 +2628,11 @@ class UserBot {
                 if((qVGroup || qIsOwnerChat) && qAllowed){
                   const qName = msg.pushName || (this.confirmCfg.memberNames || {})[qReplierJid] || "";
                   try{
-                    await sock.sendMessage(qEntry.origJid, {
-                      text: qText,
+                    await sock.sendMessage(qEntry.origJid, { text: qText }, {
                       quoted: buildQuoted({
                         remoteJid: qEntry.origJid, id: qEntry.origId, fromMe: false,
                         participant: qEntry.participant || undefined
-                      })
+                      }, qEntry.preview || "🧾 فیش")
                     });
                     if(qMsgId) qEntry.replyIds.push(qMsgId);
                     if(qEntry.replyIds.length > 20) qEntry.replyIds = qEntry.replyIds.slice(-20);
@@ -3065,6 +3064,7 @@ class UserBot {
             sender: senderNum,
             amount: info.amount || "",
             currency: info.currency || "",
+            preview: "🧾 فیش" + (info.amount ? " — " + info.amount + (info.currency ? " " + info.currency : "") : ""),
             ts: Date.now(),
             answered: false,
             answer: "",
