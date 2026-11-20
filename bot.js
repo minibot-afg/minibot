@@ -2182,6 +2182,7 @@ class UserBot {
       verifierGroups: [], /* v9.8.8: گروه‌های تأیید کننده — [{jid, name}] */
       verifierGroupSettings: {}, /* v25: تنظیمات هر گروه تأیید کننده — jid → {mode:"all"|"selected", reactors:[jid]} */
       memberNames: {}, /* v25: کش نام اعضای گروه — jid → pushName (فقط برای نمایش) */
+      lidPn: {}, /* v26: نقشه LID → شماره واقعی — «123@lid» → «937...@s.whatsapp.net» */
       contacts: {},
       queue: {}
     };
@@ -2534,6 +2535,9 @@ class UserBot {
             }
           }
 
+          /* v26: یادگیری نقشه LID → شماره واقعی از پیام‌های ورودی (برای نمایش شماره در تنظیمات گروه) */
+          this.learnLidPn(msg);
+
           /* v25: کش نام اعضای گروه — فقط برای نمایش در تنظیمات گروه تأیید کننده */
           if(rJid.endsWith("@g.us") && msg.key.participant && msg.pushName && !msg.key.fromMe){
             if(!this.confirmCfg.memberNames) this.confirmCfg.memberNames = {};
@@ -2659,6 +2663,29 @@ class UserBot {
     }));
     list.sort((a, b) => a.name.localeCompare(b.name));
     this.groupsCache = list;
+  }
+
+  /* v26: نگاشت LID → شماره واقعی از کلیدهای پیام (senderPn / participantPn / remoteJidAlt) */
+  learnLidPn(msg){
+    try{
+      if(!this.confirmCfg.lidPn) this.confirmCfg.lidPn = {};
+      const k = (msg && msg.key) || {};
+      const pairs = [
+        [k.senderLid, k.senderPn], [k.participantLid, k.participantPn],
+        [k.participant, k.participantPn], [k.remoteJid, k.remoteJidAlt]
+      ];
+      let changed = false;
+      for(const [l, pn] of pairs){
+        if(!l || !pn) continue;
+        const L = String(l).split(":")[0], P = String(pn).split(":")[0];
+        if(!L.endsWith("@lid")) continue;
+        if(!P || P.endsWith("@lid")) continue;
+        const key = L.split("@")[0];
+        if(!/^\d+$/.test(key)) continue;
+        if(this.confirmCfg.lidPn[key] !== P){ this.confirmCfg.lidPn[key] = P; changed = true; }
+      }
+      if(changed) this.saveConfirm();
+    }catch(e){}
   }
 
   groupNameOf(jid){
@@ -4094,11 +4121,42 @@ app.get("/api/confirm/group-members", async (req, res) => {
     if(!u.sock || u.connectionState !== "connected") return res.json({ ok: false, error: "واتساپ متصل نیست" });
     const meta = await u.sock.groupMetadata(jid);
     const names = u.confirmCfg.memberNames || {};
-    members = (meta.participants || []).map(p => ({
-      jid: p.id,
-      number: p.id.split("@")[0].split(":")[0],
-      name: names[p.id] || "",
-      admin: !!p.admin
+    const lidPn = u.confirmCfg.lidPn || {};
+    const lm = u.sock.signalRepository && u.sock.signalRepository.lidMapping;
+    const norm = (x) => { const v = String(x || ""); const at = v.indexOf("@"); return at < 0 ? v.split(":")[0] : v.slice(0, at).split(":")[0] + v.slice(at); };
+    const digits = (x) => norm(x).split("@")[0];
+    /* v26: هر عضو ممکن است با LID آمده باشد — شماره واقعی را تا جای ممکن پیدا می‌کنیم */
+    members = await Promise.all((meta.participants || []).map(async p => {
+      const raw = String(p.id || "");
+      const bare = norm(raw);
+      const isLid = bare.endsWith("@lid");
+      let pnJid = norm(p.phoneNumber || p.pn || p.phoneNumberJid || "") || null;
+      if(!pnJid && isLid){
+        pnJid = lidPn[digits(bare)] || null;
+        if(!pnJid && lm && lm.getPNForLID){
+          try{ pnJid = norm(await lm.getPNForLID(bare)) || null; }catch(e){ pnJid = null; }
+        }
+      }
+      if(!pnJid && bare.endsWith("@s.whatsapp.net")) pnJid = bare;
+      const ids = [];
+      const addId = (x) => { const v = norm(x); if(v && !ids.includes(v)) ids.push(v); };
+      addId(raw); addId(p.lid); addId(pnJid); addId(p.phoneNumber);
+      const pnNum = pnJid ? digits(pnJid) : "";
+      const lidNum = digits(bare);
+      let storeName = "";
+      try{
+        const c = u.sock.store && u.sock.store.contacts && u.sock.store.contacts[bare];
+        storeName = (c && (c.name || c.notify || c.verifiedName)) || "";
+      }catch(e){}
+      const name = String(p.name || p.notify || names[raw] || (p.lid && names[norm(p.lid)]) || (pnJid && names[pnJid]) || storeName || "").trim();
+      return {
+        jid: raw,
+        ids,                       /* همه شناسه‌های این عضو (LID و شماره) برای تطبیق ری‌اکشن */
+        number: pnNum || lidNum,   /* شماره خالص اگر پیدا شد، وگرنه LID */
+        isNumber: !!pnNum,
+        name,
+        admin: !!p.admin
+      };
     }));
     members.sort((x, y) => String(x.name || x.number).localeCompare(String(y.name || y.number)));
   }catch(e){
