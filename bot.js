@@ -3046,22 +3046,7 @@ class UserBot {
           text: MSG_DUPLICATE
         }, { quoted: msg });
 
-        // ---- ریپلای ۲: فقط تاریخ به پیام اصلی ----
-        const matched = result.matched;
-        if(matched && matched.msgKey && matched.msgKey.id && matched.msgKey.remoteJid){
-          try{
-            const rd = matched.data || {};
-            const oldDate = formatDate(matched.timestamp);
-
-            await this.sock.sendMessage(msg.key.remoteJid, {
-              text: oldDate
-            }, { quoted: buildQuoted(matched.msgKey) });
-
-            console.log("📤 ریپلای ۲ با تاریخ:", oldDate);
-          }catch(e){
-            console.error("خطا ریپلای ۲:", e.message);
-          }
-        }
+        /* v28.3: فقط یک ریپلای — بدون اشاره به فیش قبلی */
         console.log("📤 تکراری ❌");
       }
       else if(result.status === "not_receipt"){
@@ -3772,7 +3757,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.1", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.2", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-single-reply"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
