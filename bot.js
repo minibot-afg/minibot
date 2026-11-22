@@ -3767,7 +3767,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.1", features: ["receipt-recipient-filter"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.1", features: ["receipt-recipient-filter", "receipt-sender-phone"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
