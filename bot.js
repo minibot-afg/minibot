@@ -2357,6 +2357,7 @@ class UserBot {
       .map(r => ({
         id: r.id,
         sender: r.sender,
+        senderPhone: r.senderPhone || this.phoneFromMap(r.sender) || null,
         timestamp: r.timestamp,
         source: r.source || "image",
         data: r.data
@@ -2769,6 +2770,61 @@ class UserBot {
     }catch(e){}
   }
 
+  /* v28.1: شماره واقعی فرستنده برای نمایش در پنل (به جای LID ۱۵ رقمی)
+     اولویت: شماره داخل خود پیام → نقشه یادگرفته‌شده → lidMapping واتساپ */
+  async resolveSenderPhone(jidOrNumber, msgKey){
+    try{
+      const raw = String(jidOrNumber || "").trim();
+      if(!raw) return "";
+      const bareOf = v => String(v || "").split(":")[0].split("@")[0];
+      const bare = bareOf(raw);
+      if(!/^\d+$/.test(bare)) return "";
+      const k = msgKey || {};
+      const clean = v => String(v || "").split(":")[0].split("@")[0];
+      const isDigits = v => /^\d+$/.test(v);
+      const keyLids = [k.senderLid, k.participantLid, k.participant, k.remoteJid]
+        .filter(v => v && String(v).endsWith("@lid"))
+        .map(bareOf);
+      if(!this.confirmCfg.lidPn) this.confirmCfg.lidPn = {};
+      const map = this.confirmCfg.lidPn;
+      const rawIsLid = String(raw).includes("@lid") || keyLids.indexOf(bare) !== -1;
+      /* شناسه اصلاً LID نیست و در نقشه هم نیست → خودش شماره است */
+      if(!rawIsLid && !map[bare]) return bare;
+      /* ۱) شماره واقعی که همراه همین پیام آمده (senderPn / participantPn) */
+      const pns = rawIsLid ? [k.senderPn, k.participantPn]
+        .filter(v => v && !String(v).endsWith("@lid"))
+        .map(clean)
+        .filter(isDigits) : [];
+      if(pns.length){ map[bare] = pns[0]; this.saveConfirm(); return pns[0]; }
+      /* ۲) نقشه‌ای که از پیام‌های قبلی یاد گرفته‌ایم */
+      if(map[bare] && isDigits(clean(map[bare]))) return clean(map[bare]);
+      /* ۳) پرسیدن از خود واتساپ */
+      try{
+        const lm = this.sock && this.sock.signalRepository && this.sock.signalRepository.lidMapping;
+        if(lm && lm.getPNForLID){
+          const pn = await lm.getPNForLID(bare + "@lid");
+          if(pn && !String(pn).endsWith("@lid")){
+            const P = clean(pn);
+            if(isDigits(P)){ map[bare] = P; this.saveConfirm(); return P; }
+          }
+        }
+      }catch(e){}
+      return "";
+    }catch(e){ return ""; }
+  }
+
+  /* شماره ذخیره‌شده برای فیش‌های قدیمی که فقط LID داشتند */
+  phoneFromMap(id){
+    try{
+      const bare = String(id || "").split(":")[0].split("@")[0];
+      const map = (this.confirmCfg && this.confirmCfg.lidPn) || {};
+      const p = map[bare];
+      if(!p) return "";
+      const P = String(p).split(":")[0].split("@")[0];
+      return /^\d+$/.test(P) ? P : "";
+    }catch(e){ return ""; }
+  }
+
   groupNameOf(jid){
     const g = this.groupsCache.find(x => x.jid === jid);
     return g ? g.name : "";
@@ -2829,7 +2885,7 @@ class UserBot {
   }
 
   /* ---------- RECEIPT PIPELINE ---------- */
-  async handleReceipt(imageData, senderNumber, source = "image", msgKey = null){
+  async handleReceipt(imageData, senderNumber, source = "image", msgKey = null, senderJid = null){
     const ev = { bot: this.gid, source: source, sender: senderNumber }; /* v13.6 سلامت */
 
     /* ── v18: لایه هش فایل — قطعی‌ترین، قبل از مدل و قبل از راستی‌آزمایی ── */
@@ -2899,7 +2955,8 @@ class UserBot {
     }
 
     const id = "rc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
-    const record = { id, data: info, sender: senderNumber, timestamp: Date.now(), source, msgKey: msgKey || null,
+    const senderPhone = await this.resolveSenderPhone(senderJid || senderNumber, msgKey);
+    const record = { id, data: info, sender: senderNumber, senderPhone: senderPhone || null, timestamp: Date.now(), source, msgKey: msgKey || null,
       hash: fileHash || null, hashAlgo: fileHash ? "sha256" : null };
     this.receipts.list.push(record);
     if(fileHash){ try{ this.receiptHashes.set(fileHash, record); }catch(e){} }
@@ -2977,7 +3034,7 @@ class UserBot {
         return;
       }
 
-      const result = await this.handleReceipt(imageData, senderNumber, source, msg.key);
+      const result = await this.handleReceipt(imageData, senderNumber, source, msg.key, msg.key.participant || msg.key.remoteJid || null);
 
       if(result.status === "duplicate"){
         await this.sendReaction(msg, REACTION_DUPLICATE);
