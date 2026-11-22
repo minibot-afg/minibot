@@ -2401,7 +2401,9 @@ class UserBot {
       verifierGroups: this.confirmCfg.verifierGroups || [],
       verifierGroupSettings: this.confirmCfg.verifierGroupSettings || {},
       pending: queue.filter(q => !q.answered).length,
-      queue: queue.slice(-30).reverse(),
+      queue: queue.slice(-30).reverse().map(q => Object.assign({}, q, {
+        senderPhone: q.senderPhone || this.phoneFromMap(q.sender) || null
+      })),
       contacts
     };
   }
@@ -3087,6 +3089,8 @@ class UserBot {
     try{
       const senderJid = msg.key.participant || msg.key.remoteJid;
       const senderNum = senderJid.split("@")[0].split(":")[0];
+      /* v28.2: شماره واقعی فرستنده برای نمایش در «فیش‌های در جریان» */
+      const senderPhone = await this.resolveSenderPhone(senderJid, msg.key);
       const groupJid = msg.key.remoteJid;
       const gName = this.groupNameOf(groupJid) || groupJid;
 
@@ -3153,6 +3157,7 @@ class UserBot {
             participant: msg.key.participant || null,
             group: gName,
             sender: senderNum,
+            senderPhone: senderPhone || null,
             receiver: info.receiverName || "",
             amount: info.amount || "",
             currency: info.currency || "",
@@ -3767,7 +3772,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.1", features: ["receipt-recipient-filter", "receipt-sender-phone"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.1", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
