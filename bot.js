@@ -476,6 +476,28 @@ function normalizeName(str){
   return words.join(" ");
 }
 
+/* v28: تطبیق نام گیرنده — برای فیلتر «فیش‌های خاص» در گروه تأیید کننده
+   نام‌ها با همان نرمال‌سازی فیلد receiverName مقایسه می‌شوند تا ترتیب کلمات و القاب مهم نباشد. */
+function normalizeRecipientList(str){
+  return String(str || "")
+    .split(/[,،;\n]+/)
+    .map(x => normalizeName(x))
+    .filter(Boolean);
+}
+function matchRecipientName(receiver, wanted){
+  const r = normalizeName(receiver);
+  if(!r) return false;                 /* نام گیرنده خوانده نشد → تطبیق ممکن نیست */
+  const list = normalizeRecipientList(wanted);
+  if(!list.length) return true;        /* نامی وارد نشده → محدودیتی اعمال نمی‌شود */
+  for(const w of list){
+    if(!w) continue;
+    if(r === w) return true;
+    if(r.indexOf(w) >= 0 || w.indexOf(r) >= 0) return true;
+    if(similarity(r, w) >= 0.85) return true;
+  }
+  return false;
+}
+
 function normalizeTime(str){
   let s = toEnglishDigits(String(str || "")).replace(/[^\d:]/g, "");
   const m = s.match(/^(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?/);
@@ -3039,8 +3061,20 @@ class UserBot {
 
       /* v9.8.8: مقصدهای تأیید — شماره تأیید کننده + گروه‌های تأیید کننده */
       const targets = [];
+      let filteredOut = 0; /* v28: گروه‌هایی که فیلتر نام گیرنده ردشان کرد */
       if(this.confirmCfg.ownerJid) targets.push({ jid: this.confirmCfg.ownerJid, via: "owner" });
-      for(const vg of (this.confirmCfg.verifierGroups || [])) targets.push({ jid: vg.jid, via: "group", name: vg.name || "" });
+      for(const vg of (this.confirmCfg.verifierGroups || [])){
+        const vSet = (this.confirmCfg.verifierGroupSettings || {})[vg.jid] || {};
+        if(vSet.receiptMode === "name"){
+          const wanted = String(vSet.receiptName || "").trim();
+          if(wanted && !matchRecipientName(info.receiverName, wanted)){
+            filteredOut++;
+            console.log("🚫 تایید: نام گیرنده («" + (info.receiverName || "—") + "») با فیلتر گروه («" + wanted + "») نخواند — ارسال نشد");
+            continue;
+          }
+        }
+        targets.push({ jid: vg.jid, via: "group", name: vg.name || "" });
+      }
       let sentOk = 0;
       for(const t of targets){
         try{
@@ -3062,6 +3096,7 @@ class UserBot {
             participant: msg.key.participant || null,
             group: gName,
             sender: senderNum,
+            receiver: info.receiverName || "",
             amount: info.amount || "",
             currency: info.currency || "",
             preview: "🧾 فیش" + (info.amount ? " — " + info.amount + (info.currency ? " " + info.currency : "") : ""),
@@ -3075,6 +3110,12 @@ class UserBot {
         }catch(e){ console.error("تایید: فوروارد به", t.via, e.message); }
       }
       if(sentOk === 0){
+        if(filteredOut > 0 && targets.length === 0){
+          /* v28: فیش عمداً ارسال نشد — نام گیرنده با فیلتر گروه نخواند */
+          try{ await this.sock.sendMessage(groupJid, { react: { text: "", key: msg.key } }); }catch(e){}
+          console.log("🚫 تایید: هیچ گروهی با فیلتر نام گیرنده مطابقت نداشت — فیش ارسال نشد");
+          return;
+        }
         console.error("تایید: فوروارد ناموفق");
         try{ await this.sock.sendMessage(groupJid, { react: { text: "⚠️", key: msg.key } }); }catch(e){}
         return;
@@ -3669,7 +3710,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.1" }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.1", features: ["receipt-recipient-filter"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -4228,6 +4269,8 @@ app.get("/api/confirm/group-members", async (req, res) => {
     name: vg.name || "",
     mode: vSet.mode === "selected" ? "selected" : "all",
     reactors: vSet.reactors || [],
+    receiptMode: vSet.receiptMode === "name" ? "name" : "all",
+    receiptName: vSet.receiptName || "",
     members
   });
 });
@@ -4241,12 +4284,39 @@ app.post("/api/confirm/verifier-group-reactors", (req, res) => {
   if(!vg) return res.json({ ok: false, error: "این گروه در فهرست تأیید کننده نیست" });
   if(!u.confirmCfg.verifierGroupSettings) u.confirmCfg.verifierGroupSettings = {};
   const list = Array.isArray(reactors) ? reactors.filter(x => typeof x === "string" && x).slice(0, 500) : [];
-  u.confirmCfg.verifierGroupSettings[jid] = {
+  const prevSet = u.confirmCfg.verifierGroupSettings[jid] || {};
+  u.confirmCfg.verifierGroupSettings[jid] = Object.assign({}, prevSet, {
     mode: mode === "selected" ? "selected" : "all",
     reactors: list
-  };
+  });
   u.saveConfirm(); u.broadcastState();
   res.json({ ok: true, mode: u.confirmCfg.verifierGroupSettings[jid].mode, count: list.length });
+});
+
+/* v28: فیلتر فیش‌های ارسالی به گروه تأیید کننده — همه فیش‌ها یا فقط فیش‌های یک نام گیرنده */
+app.post("/api/confirm/verifier-group-receipt-filter", (req, res) => {
+  const u = req.user;
+  if(!adminOverrides(u.gid).allowConfirm) return res.status(403).json({ ok: false, error: "بخش فیش به تأیید برای شما فعال نیست" });
+  const { jid, mode, name } = req.body || {};
+  if(!jid || !jid.endsWith("@g.us")) return res.json({ ok: false, error: "jid گروه لازم است" });
+  const vg = (u.confirmCfg.verifierGroups || []).find(v => v.jid === jid);
+  if(!vg) return res.json({ ok: false, error: "این گروه در فهرست تأیید کننده نیست" });
+  if(!u.confirmCfg.verifierGroupSettings) u.confirmCfg.verifierGroupSettings = {};
+  const prev = u.confirmCfg.verifierGroupSettings[jid] || {};
+  const receiptMode = mode === "name" ? "name" : "all";
+  const receiptName = String(name == null ? (prev.receiptName || "") : name).replace(/\s+/g, " ").trim().slice(0, 120);
+  if(receiptMode === "name" && !receiptName){
+    return res.json({ ok: false, error: "نام گیرنده را وارد کن" });
+  }
+  u.confirmCfg.verifierGroupSettings[jid] = Object.assign({}, prev, {
+    mode: prev.mode === "selected" ? "selected" : "all",
+    reactors: Array.isArray(prev.reactors) ? prev.reactors : [],
+    receiptMode: receiptMode,
+    receiptName: receiptName
+  });
+  u.saveConfirm(); u.broadcastState();
+  console.log("🎯 فیلتر گیرنده گروه تأیید کننده: " + receiptMode + (receiptName ? " — " + receiptName : ""));
+  res.json({ ok: true, receiptMode: receiptMode, receiptName: receiptName });
 });
 
 app.post("/api/confirm/add-contact", (req, res) => {
