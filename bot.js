@@ -851,6 +851,50 @@ function buildQuoted(msgKey, previewText){
 }
 
 /* ==================================================
+   v28.4: ریپلای دوم فیش تکراری — فقط وقتی فیش قبلی
+   در همین چت ثبت شده باشد. مقایسه‌ی چت مستقل از فرمت jid
+   (:device / @lid / @s.whatsapp.net) انجام می‌شود.
+   ================================================== */
+function chatKeyOf(jid){
+  const s = String(jid || "");
+  if(!s) return "";
+  const at = s.indexOf("@");
+  const user = (at > 0 ? s.slice(0, at) : s).split(":")[0];
+  const server = at > 0 ? s.slice(at + 1).toLowerCase() : "";
+  if(!user) return "";
+  return user + "@" + server;
+}
+
+function sameChat(jidA, jidB){
+  const a = chatKeyOf(jidA), b = chatKeyOf(jidB);
+  return !!a && a === b;
+}
+
+/* متن پیام دوم: تاریخ و ساعت ثبت فیش قبلی (خالی = پیام دوم ندارد)
+   ساعت به وقت محلی نمایش داده می‌شود، نه وقت سرور (Render روی UTC است).
+   منطقه‌ی زمانی با متغیر محیطی DISPLAY_TIMEZONE قابل تغییر است. */
+const DISPLAY_TZ = process.env.DISPLAY_TIMEZONE || "Asia/Kabul";
+
+function formatDateTZ(ts, tz){
+  try{
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz || DISPLAY_TZ, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hour12: false
+    }).formatToParts(new Date(ts));
+    const g = k => (parts.find(p => p.type === k) || {}).value || "";
+    let hh = g("hour");
+    if(hh === "24") hh = "00";
+    return g("year") + "/" + g("month") + "/" + g("day") + " " + hh + ":" + g("minute");
+  }catch(e){ return formatDate(ts); }
+}
+
+function duplicateFollowupText(record){
+  const ts = (record && record.timestamp) || 0;
+  if(!ts) return "";
+  return "این فیش قبلاً در " + formatDateTZ(ts) + " ثبت شده بود.";
+}
+
+/* ==================================================
    MODELS — یک بار برای همه کاربران
    ================================================== */
 
@@ -3046,8 +3090,23 @@ class UserBot {
           text: MSG_DUPLICATE
         }, { quoted: msg });
 
-        /* v28.3: فقط یک ریپلای — بدون اشاره به فیش قبلی */
-        console.log("📤 تکراری ❌");
+        /* v28.4: ریپلای دوم فقط وقتی فیش قبلی در همین چت ثبت شده بود.
+           تکراری از گروه دیگر → فقط همان یک پیام، بدون کوت. */
+        const prev = result.matched || null;
+        const prevKey = prev && prev.msgKey;
+        const followText = duplicateFollowupText(prev);
+        if(followText && prevKey && prevKey.id && sameChat(prevKey.remoteJid, msg.key.remoteJid)){
+          try{
+            await this.sock.sendMessage(msg.key.remoteJid, { text: followText },
+              { quoted: buildQuoted(prevKey, "🧾 فیش قبلی") });
+            console.log("📤 ریپلای دوم: روی فیش قبلی همین چت (" + formatDate(prev.timestamp) + ")");
+          }catch(e){
+            console.error("ریپلای دوم تکراری ناموفق:", e.message);
+            try{ await this.sock.sendMessage(msg.key.remoteJid, { text: followText }); }catch(err){}
+          }
+        }else{
+          console.log("📤 تکراری ❌ (بدون ریپلای دوم" + (prevKey && prevKey.id ? " — فیش قبلی در چت دیگر" : " — کلید پیام قبلی موجود نیست") + ")");
+        }
       }
       else if(result.status === "not_receipt"){
         /* فیش نبود — بی‌صدا رها کن */
@@ -3757,7 +3816,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.2", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-single-reply"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.3", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
