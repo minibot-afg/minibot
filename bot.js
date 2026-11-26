@@ -875,23 +875,38 @@ function sameChat(jidA, jidB){
    منطقه‌ی زمانی با متغیر محیطی DISPLAY_TIMEZONE قابل تغییر است. */
 const DISPLAY_TZ = process.env.DISPLAY_TIMEZONE || "Asia/Kabul";
 
+/* v28.6: قالب ساعت ۱۲ ساعته با AM/PM و بدون صفر ابتدایی: 2026/11/26 2:33 PM */
+function h12(h24){
+  const n = parseInt(h24, 10);
+  if(isNaN(n)) return null;
+  const v = n % 12 === 0 ? 12 : n % 12;
+  return { h: v, ap: n < 12 ? "AM" : "PM" };
+}
+
 function formatDateTZ(ts, tz){
   try{
     const parts = new Intl.DateTimeFormat("en-GB", {
       timeZone: tz || DISPLAY_TZ, year: "numeric", month: "2-digit", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", hour12: false
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23"
     }).formatToParts(new Date(ts));
     const g = k => (parts.find(p => p.type === k) || {}).value || "";
-    let hh = g("hour");
-    if(hh === "24") hh = "00";
-    return g("year") + "/" + g("month") + "/" + g("day") + " " + hh + ":" + g("minute");
-  }catch(e){ return formatDate(ts); }
+    const t = h12(g("hour"));
+    if(!t) return formatDate(ts);
+    return g("year") + "/" + g("month") + "/" + g("day") + " " + t.h + ":" + g("minute") + " " + t.ap;
+  }catch(e){
+    /* پشتیبان: همان قالب، ولی با وقت محلی سرور */
+    const d = new Date(ts);
+    const t = h12(d.getHours());
+    return d.getFullYear() + "/" + String(d.getMonth() + 1).padStart(2, "0") + "/" +
+      String(d.getDate()).padStart(2, "0") + " " + t.h + ":" + String(d.getMinutes()).padStart(2, "0") + " " + t.ap;
+  }
 }
 
+/* v28.5: متن پیام دوم فقط تاریخ و ساعت است، بدون هیچ متن اضافی */
 function duplicateFollowupText(record){
   const ts = (record && record.timestamp) || 0;
   if(!ts) return "";
-  return "این فیش قبلاً در " + formatDateTZ(ts) + " ثبت شده بود.";
+  return formatDateTZ(ts);
 }
 
 /* ==================================================
@@ -3816,7 +3831,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.3", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.5", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
