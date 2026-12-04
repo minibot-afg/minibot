@@ -1585,6 +1585,38 @@ function ghTakeFromCloud(cloudDir, remote, local){
   }catch(e){ return false; }
 }
 
+/* v29: آیا این متا اشتراک دارد؟ (برای محافظت از پلن هنگام ری‌استارت) */
+function metaHasPlan(file){
+  try{
+    if(!fs.existsSync(file) || fs.statSync(file).size === 0) return false;
+    const j = JSON.parse(fs.readFileSync(file, "utf8"));
+    const pl = j && j.plan;
+    return !!(pl && (Number(pl.expires) || pl.months || pl.days));
+  }catch(e){ return false; }
+}
+
+/* v29: بازیابی متا با اولویت ابر — اگر نسخه‌ی محلی پلن ندارد، نسخه‌ی ابری جایگزین می‌شود.
+   دلیل: Render دیسک ماندگار ندارد؛ اگر کاربر در پنجره‌ی بوت زودتر از بازیابی وارد شود،
+   یک meta.json خالی (بدون پلن) ساخته می‌شد و «ضد بازنویسی» اجازه نمی‌داد پلن ابری برگردد. */
+function ghTakeMetaFromCloud(cloudDir, remote, local){
+  try{
+    let src = path.join(cloudDir, remote);
+    let wasB64 = false;
+    if(!fs.existsSync(src) && fs.existsSync(src + ".b64")){ src = src + ".b64"; wasB64 = true; }
+    if(!fs.existsSync(src)) return false;
+    const need = !fs.existsSync(local) || fs.statSync(local).size === 0 || !metaHasPlan(local);
+    if(!need) return false;
+    fs.mkdirSync(path.dirname(local), { recursive: true });
+    if(wasB64){
+      fs.writeFileSync(local, Buffer.from(fs.readFileSync(src, "utf8").trim(), "base64"));
+    }else{
+      fs.copyFileSync(src, local);
+    }
+    try{ pushedShaCache.set(ghRemoteKey(remote, local), blobSha(local)); }catch(e){}
+    return true;
+  }catch(e){ return false; }
+}
+
 /* کش sha فایل‌های پوش‌شده — فقط تغییرات پوش می‌شوند (ضد ریت‌لیمیت گیت‌هاب) */
 const pushedShaCache = new Map();
 
@@ -1688,7 +1720,8 @@ async function backupUser(gid, reason){
   try{
     const remote = f => "users/" + gid + "/" + f;
     const files = [];
-    if(fs.existsSync(u.metaFile)) files.push([remote("meta.json"), u.metaFile]);
+    /* v29: تا داده‌ی ابری بازیابی نشده، متای بدون پلن روی نسخه‌ی ابری نوشته نشود */
+    if(fs.existsSync(u.metaFile) && !(!dataReady && !metaHasPlan(u.metaFile))) files.push([remote("meta.json"), u.metaFile]);
     if(fs.existsSync(u.receiptsFile)) files.push([remote("receipts.json"), u.receiptsFile]);
     /* v10.7: فیش‌های روزانه */
     if(fs.existsSync(u.receiptsDir)){
@@ -1863,7 +1896,7 @@ async function restoreAllFromGithub(){
         const u = ensureUser(gid, { email: item.email || "" }, true); /* deferSave: پروفایل خالی نوشته نشود */
         if(cloudDir){
           /* v9.9.3: بازیابی فله — همه فایل‌ها از tarball محلی کپی می‌شوند (صفر درخواست API) */
-          take("users/" + gid + "/meta.json", u.metaFile);
+          ghTakeMetaFromCloud(cloudDir, "users/" + gid + "/meta.json", u.metaFile);
           if(!fs.existsSync(u.metaFile)){
             console.log("⚠️ پروفایل ابری یافت نشد [" + gid.slice(0, 10) + "] — ذخیره خالی انجام نمی‌شود");
           }
@@ -1914,7 +1947,7 @@ async function restoreAllFromGithub(){
           }
         }else{
           /* حالت جایگزین: بازیابی فایل‌به‌فایل */
-          if(!fs.existsSync(u.metaFile)){
+          if(!metaHasPlan(u.metaFile)){
             const okMeta = await ghGetFile("users/" + gid + "/meta.json", u.metaFile);
             if(!okMeta) console.log("⚠️ پروفایل ابری یافت نشد [" + gid.slice(0, 10) + "] — ذخیره خالی انجام نمی‌شود");
           }
@@ -2039,8 +2072,14 @@ function planInfo(gidBase){
     const tun = credForGid(gidBase), trec = tun && credentials.users[tun];
     if(trec && trec.trial && trec.expiresAt){ expires = trec.expiresAt; days = 1; trial = true; }
   }
-  const set = !!expires;
-  return { u, p, expires, days, months, trial, set, now, expired: set && now > expires };
+  /* v29: هیچ کاربری بدون پلن نمی‌ماند — اگر هیچ اشتراکی ثبت نشده باشد،
+     «۱ ماهه» به‌صورت خودکار و همیشه‌فعال اعمال می‌شود و انقضای آن هرگز نمی‌رسد.
+     این پلن مجازی است و در meta.json نوشته نمی‌شود تا اشتراک واقعی پاک نشود. */
+  if(!expires){
+    return { u, p, expires: now + 30 * 86400000, days: null, months: 1, trial: false, set: true, auto: true, now, expired: false };
+  }
+  const set = true;
+  return { u, p, expires, days, months, trial, set, now, expired: now > expires };
 }
 
 /* برچسب اشتراک: «۶ ماهه» یا «۴۵ روزه» یا «تنظیم نشده» */
@@ -2062,7 +2101,7 @@ function planPublic(gidBase){
     expiresAt: i.set ? i.expires : null,
     daysLeft: i.set ? Math.max(0, Math.ceil((i.expires - i.now) / 86400000)) : 0,
     hoursLeft,
-    isFree: !!i.trial, expired: i.set && i.expired,
+    isFree: !!i.trial, expired: i.set && i.expired, auto: !!i.auto,
     maxGroups: 0, dailyReceipts: 0, bothFeatures: true, usedToday: 0
   };
 }
@@ -3825,13 +3864,13 @@ app.use("/api", (req, res, next) => {
   }
   /* v12.4: هر حساب فقط یک واتساپ دارد */
   let u = getUser(gid);
-  if(!u) u = ensureUser(gid, {});
+  if(!u) u = ensureUser(gid, {}, !dataReady);
   req.user = u;
   req.accountGid = gid;
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.5", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.5", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "auto-plan"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -3970,7 +4009,7 @@ app.post("/api/auth/login", (req, res) => {
   /* کاربر همان‌طور که گوگل وصل می‌شود وصل می‌شود: حساب ایزوله + اتصال خودکار واتساپ */
   let u = users.get(rec.gid);
   if(!u){
-    u = ensureUser(rec.gid, { name: rec.name || uname, email: "" });
+    u = ensureUser(rec.gid, { name: rec.name || uname, email: "" }, !dataReady);
     u.loadLocal();
   }
   if(!u.sock && !u.connecting){
