@@ -296,6 +296,7 @@ const MSG_PDF_ERROR = "❌ خطا در پردازش PDF. لطفاً عکس وا�
 const WA_BACKOFF = [5000, 15000, 45000, 120000, 300000, 600000];
 const WA_DEAD_AFTER = 4;
 const WA_DEAD_CODES = [405, 403, 500];
+const WA_PAIR_BLOCK = 30 * 60 * 1000; /* v29.2: انتظار پس از رد شدن لینک دستگاه جدید */
 
 const REACTION_PROCESSING = "🔍";
 const REACTION_DUPLICATE = "❌";
@@ -2612,6 +2613,16 @@ class UserBot {
           return;
         }
 
+        /* v29.2: حالت «اتصال دستگاه جدید» (بدون creds) — واتساپ لینک دستگاه تازه را رد می‌کند.
+           تلاش پشت‌سرهم فقط بلاک را طولانی‌تر می‌کند، پس نیم‌ساعت صبر می‌کنیم. */
+        const hasCreds = fs.existsSync(path.join(this.authDir, "creds.json"));
+        if(!hasCreds && WA_DEAD_CODES.includes(nCode)){
+          const wait = WA_PAIR_BLOCK + Math.floor(Math.random() * 5 * 60 * 1000);
+          console.log("🚫 [" + this.gid.slice(0, 10) + "] واتساپ اتصال دستگاه جدید را رد کرد (کد " + nCode + ") — تلاش بعدی " + Math.round(wait / 60000) + " دقیقه دیگر. از گوشی، دستگاه‌های قدیمیِ لینک‌شده را بردار.");
+          setTimeout(() => this.connect().catch(() => {}), wait);
+          return;
+        }
+
         /* v29.1: نشست مرده — پاک شود تا پنل QR تازه بدهد، نه حلقه‌ی بی‌پایان */
         if(WA_DEAD_CODES.includes(nCode) && this.failCount >= WA_DEAD_AFTER){
           console.log("🧹 [" + this.gid.slice(0, 10) + "] " + this.failCount + " شکست پشت‌سرهم با کد " + nCode + " — نشست مرده، پاک می‌شود و QR تازه لازم است");
@@ -3905,7 +3916,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.6", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.7", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
