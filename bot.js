@@ -2537,6 +2537,12 @@ class UserBot {
     this.broadcastState();
 
     try{
+      /* v29.3: اگر creds.json نیست، پوشه‌ی نشست از صفر ساخته شود.
+         فایل‌های باقی‌مانده‌ی نشست مرده (app-state-sync، device-list، pre-key و…) باعث می‌شوند
+         واتساپ درخواست لینک دستگاه جدید را با کد ۴۰۵ رد کند. */
+      if(!fs.existsSync(path.join(this.authDir, "creds.json"))){
+        try{ if(fs.existsSync(this.authDir)) fs.rmSync(this.authDir, { recursive: true, force: true }); }catch(e){}
+      }
       const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
       let version;
       try{ ({ version } = await fetchLatestWaWebVersion()); }
@@ -2599,6 +2605,9 @@ class UserBot {
         this.connecting = false;
         this.connectionState = "disconnected";
         this.broadcastState();
+        this.lastCode = (code === undefined ? null : Number(code));
+        this.lastErrorMsg = String(lastDisconnect?.error?.message || "").slice(0, 200);
+        this.lastCloseAt = Date.now();
         console.log("❌ [" + this.gid.slice(0, 10) + "] قطع. کد:", code);
 
         /* v29.1: شمارنده‌ی شکست پشت‌سرهم */
@@ -3624,6 +3633,7 @@ app.get("/api/admin/user-detail", (req, res) => {
     name: u.meta.name || "", email: u.meta.email || "", picture: u.meta.picture || "",
     username: credForGid(gid),
     state: u.connectionState, botNumber: u.botNumber || null,
+    diag: { lastCode: u.lastCode === undefined ? null : u.lastCode, lastError: u.lastErrorMsg || "", lastCloseAt: u.lastCloseAt || null, failCount: u.failCount || 0 },
     lastSeen: u.meta.lastSeen || null, createdAt: u.meta.createdAt || null,
     plan: planPublic(gid),
     overrides: adminOverrides(gid),
@@ -3916,7 +3926,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.7", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.8", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
