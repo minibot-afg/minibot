@@ -291,6 +291,12 @@ const MSG_NOT_RECEIPT = "⚠️ فقط فیش بانکی پذیرفته می‌�
 const MSG_ERROR = "❌ خطا در پردازش فیش. لطفاً دوباره امتحان کنید.";
 const MSG_PDF_ERROR = "❌ خطا در پردازش PDF. لطفاً عکس واضح فیش را بفرستید.";
 
+/* v29.1: کنترل تلاش دوباره‌ی واتساپ — پله‌ای، نه ثابت ۵ ثانیه
+   ۴۰۵/۴۰۳/۵۰۰ یعنی واتساپ نشست را رد کرده؛ چند شکست پشت‌سرهم = نشست مرده */
+const WA_BACKOFF = [5000, 15000, 45000, 120000, 300000, 600000];
+const WA_DEAD_AFTER = 4;
+const WA_DEAD_CODES = [405, 403, 500];
+
 const REACTION_PROCESSING = "🔍";
 const REACTION_DUPLICATE = "❌";
 const REACTION_NEW = "🆕";
@@ -2613,6 +2619,7 @@ class UserBot {
         this.connecting = false;
         this.connectionState = "connected";
         this.currentQR = null; this.currentQRImage = null;
+        this.failCount = 0; /* v29.1: اتصال برقرار شد — شمارنده‌ی شکست صفر */
         this.botJid = sock.user.id;
         this.botNumber = this.botJid.split(":")[0].split("@")[0];
         console.log("✅ [" + this.gid.slice(0, 10) + "] متصل شد | شماره:", this.botNumber);
@@ -2631,13 +2638,31 @@ class UserBot {
         this.connectionState = "disconnected";
         this.broadcastState();
         console.log("❌ [" + this.gid.slice(0, 10) + "] قطع. کد:", code);
+
+        /* v29.1: شمارنده‌ی شکست پشت‌سرهم */
+        this.failCount = (this.failCount || 0) + 1;
+        const nCode = Number(code);
+
         if(loggedOut){
           this.loggedOut = true;
+          this.failCount = 0;
           try{ if(fs.existsSync(this.authDir)) fs.rmSync(this.authDir, { recursive: true, force: true }); }catch(e){}
           console.log("🚪 [" + this.gid.slice(0, 10) + "] نشست از واتساپ حذف شد — نیازمند QR جدید");
-        }else{
-          setTimeout(() => this.connect().catch(() => {}), 5000);
+          return;
         }
+
+        /* v29.1: نشست مرده — پاک شود تا پنل QR تازه بدهد، نه حلقه‌ی بی‌پایان */
+        if(WA_DEAD_CODES.includes(nCode) && this.failCount >= WA_DEAD_AFTER){
+          console.log("🧹 [" + this.gid.slice(0, 10) + "] " + this.failCount + " شکست پشت‌سرهم با کد " + nCode + " — نشست مرده، پاک می‌شود و QR تازه لازم است");
+          this.resetDeadSession().catch(() => {});
+          return;
+        }
+
+        /* v29.1: عقب‌نشینی پله‌ای + کمی تصادف — واتساپ را با تلاش پشت‌سرهم آزار نمی‌دهیم */
+        const step = WA_BACKOFF[Math.min(this.failCount - 1, WA_BACKOFF.length - 1)];
+        const delay = step + Math.floor(Math.random() * 1500);
+        console.log("⏳ [" + this.gid.slice(0, 10) + "] تلاش دوباره تا " + Math.round(delay / 1000) + " ثانیه (شکست پشت‌سرهم: " + this.failCount + ")");
+        setTimeout(() => this.connect().catch(() => {}), delay);
       }
     });
 
@@ -3293,6 +3318,38 @@ class UserBot {
     }
   }
 
+  /* ---------- v29.1: پاک‌سازی نشست مرده (کد ۴۰۵/۴۰۳/۵۰۰) ----------
+     نشست محلی و نسخه‌ی ابری پاک می‌شود تا ری‌استارت بعدی نشست مرده را برنگرداند،
+     بعد یک اتصال تازه شروع می‌شود که QR می‌دهد. */
+  async resetDeadSession(){
+    try{
+      if(this.sock){ try{ this.sock.end(undefined); }catch(e){} }
+      this.sock = null; this.connecting = false;
+    }catch(e){}
+    try{ if(fs.existsSync(this.authDir)) fs.rmSync(this.authDir, { recursive: true, force: true }); }catch(e){}
+    for(const k of Array.from(pushedShaCache.keys())){
+      if(k.startsWith("users/" + this.gid + "/auth_info/")) pushedShaCache.delete(k);
+    }
+    /* نسخه‌ی ابری نشست هم پاک شود */
+    if(cloudEnabled()){
+      try{
+        const treeMap = await ghRemoteTreeSha();
+        if(treeMap){
+          const paths = Array.from(treeMap.keys()).filter(p => p.startsWith("users/" + this.gid + "/auth_info/"));
+          if(paths.length) await ghDeletePaths(paths, "reset dead session: " + this.gid);
+        }
+      }catch(e){ console.error("reset session cloud:", e.message); }
+    }
+    this.loggedOut = false;
+    this.failCount = 0;
+    this.currentQR = null; this.currentQRImage = null;
+    this.botJid = null; this.botNumber = null;
+    this.connectionState = "qr";
+    this.broadcastState();
+    console.log("♻️ [" + this.gid.slice(0, 10) + "] نشست پاک شد — منتظر QR تازه");
+    setTimeout(() => this.connect().catch(() => {}), 3000);
+  }
+
   /* ---------- WHATSAPP LOGOUT ---------- */
   async waLogout(){
     try{
@@ -3618,6 +3675,23 @@ app.get("/api/admin/user-detail", (req, res) => {
   });
 });
 
+/* v29.1: ریست نشست واتساپ یک کاربر از پنل ادمین — بدون حذف داده */
+app.post("/api/admin/session-reset", async (req, res) => {
+  const body = req.body || {};
+  const target = String(body.gid || body.username || "").trim();
+  if(!target) return res.json({ ok: false, error: "gid یا username لازم است" });
+  let gid = null;
+  for(const [name, rec] of Object.entries(credentials.users)){
+    if(name.toLowerCase() === target.toLowerCase() || (rec && rec.gid === target)){ gid = rec.gid; break; }
+  }
+  if(!gid && users.get(target)) gid = target;
+  if(!gid) return res.json({ ok: false, error: "کاربر پیدا نشد" });
+  const u = users.get(gid);
+  if(!u) return res.json({ ok: false, error: "کاربر در حافظه نیست" });
+  try{ await u.resetDeadSession(); }catch(e){ return res.json({ ok: false, error: e.message }); }
+  res.json({ ok: true, gid: gid, state: "qr" });
+});
+
 /* v10.8: پاک‌سازی کامل سیستم — همه کاربران از صفر (فقط با کلید ادمین + تأیید WIPE) */
 app.post("/api/admin/wipe-all", async (req, res) => {
   if(String((req.body || {}).confirm || "") !== "WIPE"){
@@ -3870,7 +3944,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.5", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "auto-plan"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.6", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "auto-plan"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
