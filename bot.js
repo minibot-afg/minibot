@@ -3948,7 +3948,7 @@ app.use("/api", (req, res, next) => {
 });
 
 app.use("/api", (req, res, next) => {
-  if(req.path.startsWith("/auth/") || req.path === "/health" || req.path.startsWith("/admin/") || req.path.startsWith("/servers")) return next();
+  if(req.path.startsWith("/auth/") || req.path === "/health" || req.path.startsWith("/admin/") || req.path.startsWith("/servers") || req.path.startsWith("/public/")) return next();
   const gid = sessionGid(req);
   if(!gid) return res.status(401).json({ error: "unauthorized" });
   /* حساب رایگان منقضی — سشن هم بلاک می‌شود */
@@ -3965,7 +3965,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "18.8", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "auto-plan"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "29.4", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "auto-plan", "public-qr-link"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -4176,6 +4176,73 @@ app.get("/api/status", (req, res) => {
     keys: keyManager.power(),
     queue: { pending: u.queue.length, busy: u.isProcessing }
   });
+});
+
+/* ---------- v29.4: لینک عمومی نمایش QR ----------
+   برای کاربرانی که نمی‌توانند مراحل اتصال را در پنل انجام دهند: یک لینک ساده که
+   همیشه کد QR زنده‌ی همان حساب را نشان می‌دهد و پس از اتصال، «متصل شد» را.
+   توکن از HMAC رمز سشن و شناسه حساب ساخته می‌شود؛ با ری‌استارت عوض نمی‌شود. */
+function publicQrToken(gid){
+  if(!gid) return "";
+  return crypto.createHmac("sha256", SESSION_SECRET).update("public-qr:" + gid).digest("hex").slice(0, 32);
+}
+
+function userByQrToken(token){
+  const t = String(token || "").toLowerCase();
+  if(!/^[a-f0-9]{32}$/.test(t)) return null;
+  for(const [gid, u] of users.entries()){
+    if(publicQrToken(gid) === t) return u;
+  }
+  return null;
+}
+
+/* بدون کوکی سشن — فقط توکن لینک */
+app.get("/api/public/qr/:token", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const u = userByQrToken(req.params.token);
+  if(!u) return res.status(404).json({ ok: false, error: "این لینک معتبر نیست" });
+  /* ربات بالا نیست؟ اتصال را شروع کن تا کد تازه ساخته شود (لینک باید همیشه کد داشته باشد) */
+  if(!u.sock && !u.connecting && u.connectionState !== "connected"){
+    u.connect().catch(() => {});
+  }
+  const st = u.connectionState;
+  const qr = u.currentQR;
+  let qrImage = null;
+  if(st !== "connected" && qr){
+    try{
+      if(u.publicQrSrc !== qr){
+        u.publicQrSrc = qr;
+        u.publicQrImg = await QRCode.toDataURL(qr, { margin: 1, width: 720 });
+      }
+      qrImage = u.publicQrImg;
+    }catch(e){ qrImage = u.currentQRImage; }
+  }
+  res.json({
+    ok: true,
+    state: st,
+    name: u.meta.name || "",
+    botNumber: st === "connected" ? (u.botNumber || null) : null,
+    qr: st === "connected" ? null : (qr || null),
+    qrImage: st === "connected" ? null : qrImage,
+    ts: Date.now()
+  });
+});
+
+/* پنل مدیریت: فهرست لینک‌های QR همه حساب‌ها */
+app.get("/api/admin/qr-links", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const base = String(req.query.base || "https://mb.minibot.online/q/");
+  const list = [];
+  for(const [gid, u] of users.entries()){
+    const token = publicQrToken(gid);
+    list.push({
+      gid, username: credForGid(gid) || "", name: u.meta.name || "",
+      state: u.connectionState, botNumber: u.botNumber || null,
+      token, url: base + token
+    });
+  }
+  list.sort((a, b) => String(a.username).localeCompare(String(b.username)));
+  res.json({ ok: true, links: list });
 });
 
 /* v12.2.7: اتصال با شماره موبایل (کد اتصال) — بدون QR، الگوی Knight Bot */
