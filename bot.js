@@ -300,6 +300,40 @@ const WA_DEAD_CODES = [405, 403, 500];
 /* v28.9: انتظار پله‌ای پس از رد شدن «لینک دستگاه جدید» (405/403/500 بدون creds) */
 const WA_PAIR_STEPS = [20000, 60000, 180000, 300000, 600000];
 
+/* v28.13: کفِ نسخه‌ی واتساپ وب.
+   ریشه‌ی «405 Connection Failure» و نیامدن QR این بود: روی بعضی سرورها
+   fetchLatestWaWebVersion نسخه‌ی قدیمی و کش‌شده برمی‌گرداند (۲.۳۰۰۰.۱۰۴۳۸۵۷۷۶۰)
+   و واتساپ لینک دستگاه جدید را با ۴۰۵ رد می‌کند. نسخه‌ی جدیدتر پذیرفته می‌شود. */
+const WA_VERSION_FLOOR = [2, 3000, 1058113756];
+function waVersionCmp(a, b){
+  for(let i = 0; i < 3; i++){
+    const x = Number((a && a[i]) || 0), y = Number((b && b[i]) || 0);
+    if(x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+function waVersionFromEnv(){
+  const raw = String(process.env.WA_VERSION || "").trim();
+  if(!raw) return null;
+  const parts = raw.split(".").map(n => parseInt(n, 10));
+  if(parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return null;
+  return parts;
+}
+/* v28.13: نرمال‌سازی شماره — +، فاصله، خط تیره، ۰۰ و صفر اول (شماره محلی) */
+function normPhone(raw){
+  /* ارقام فارسی/عربی هم پذیرفته می‌شود (کیبورد فارسی) */
+  let p = String(raw || "")
+    .replace(/[\u06F0-\u06F9]/g, d => String(d.charCodeAt(0) - 0x06F0))
+    .replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[^0-9]/g, "");
+  if(p.startsWith("00")) p = p.slice(2);
+  if(p.startsWith("0")){
+    const cc = String(process.env.DEFAULT_COUNTRY_CODE || "93").replace(/[^0-9]/g, "") || "93";
+    p = cc + p.replace(/^0+/, "");
+  }
+  return p;
+}
+
 const REACTION_PROCESSING = "🔍";
 const REACTION_DUPLICATE = "❌";
 const REACTION_NEW = "🆕";
@@ -2551,16 +2585,25 @@ class UserBot {
         try{ if(fs.existsSync(this.authDir)) fs.rmSync(this.authDir, { recursive: true, force: true }); }catch(e){}
       }
       const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
-      let version;
+
+      /* v28.13: نسخه‌ی واتساپ — نسخه‌ی قدیمی‌تر از کف، لینک دستگاه را ۴۰۵ می‌کند */
+      let version = null, versionSrc = "";
       try{
-        ({ version } = await fetchLatestWaWebVersion());
-        this.waVersion = (version && version.join(".")) || "";
-        this.waVersionSrc = "live";
+        const live = (await fetchLatestWaWebVersion()).version;
+        if(live && live.length === 3){ version = live; versionSrc = "live"; }
+      }catch(e){
+        versionSrc = "fetch-fail:" + String(e.message || "").slice(0, 40);
+        console.warn("⚠️ دریافت نسخه واتساپ ناموفق — از کف نسخه استفاده می‌شود");
       }
-      catch(e){
-        this.waVersionSrc = "default:" + String(e.message || "").slice(0, 60);
-        console.warn("⚠️ دریافت نسخه واتساپ ناموفق — از پیش‌فرض استفاده می‌شود");
+      const envVersion = waVersionFromEnv();
+      if(envVersion){ version = envVersion; versionSrc = "env"; }
+      if(!version || waVersionCmp(version, WA_VERSION_FLOOR) < 0){
+        console.warn("⚠️ نسخه واتساپ " + (version ? version.join(".") : "?") + " قدیمی است — از کف " + WA_VERSION_FLOOR.join(".") + " استفاده می‌شود");
+        version = WA_VERSION_FLOOR.slice();
+        versionSrc = (versionSrc ? versionSrc + "→floor" : "floor");
       }
+      this.waVersion = version.join(".");
+      this.waVersionSrc = versionSrc;
 
       const sock = makeWASocket({
         version,
@@ -3946,7 +3989,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.12", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.13", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -4232,10 +4275,11 @@ app.get("/api/admin/qr-links", (req, res) => {
 app.post("/api/pair", async (req, res) => {
   const u = req.user;
   if(u.connectionState === "connected") return res.status(400).json({ ok: false, error: "واتساپ از قبل متصل است" });
-  let phone = String((req.body || {}).phone || "").replace(/[^0-9]/g, "");
-  if(phone.startsWith("00")) phone = phone.slice(2);
-  if(phone.length < 9 || phone.length > 15) return res.status(400).json({ ok: false, error: "شماره را با کد کشور و کامل وارد کن (مثل 93745872028)" });
-  if(phone.startsWith("0")) return res.status(400).json({ ok: false, error: "شماره را بدون صفر اول و با کد کشور بفرست (مثل 93745872028)" });
+  /* v28.13: +، فاصله، خط تیره، ۰۰ و صفر اول پذیرفته می‌شود */
+  const phone = normPhone((req.body || {}).phone);
+  if(phone.length < 9 || phone.length > 15){
+    return res.status(400).json({ ok: false, error: "شماره کامل نیست — با کد کشور وارد کن (مثل 93745872028 یا 0745872028)" });
+  }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   try{
     /* v28.9: کد اتصال به QR نیاز ندارد. قبلاً تا آمدن QR صبر می‌کرد؛
