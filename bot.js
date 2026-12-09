@@ -2546,8 +2546,15 @@ class UserBot {
       }
       const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
       let version;
-      try{ ({ version } = await fetchLatestWaWebVersion()); }
-      catch(e){ console.warn("⚠️ دریافت نسخه واتساپ ناموفق — از پیش‌فرض استفاده می‌شود"); }
+      try{
+        ({ version } = await fetchLatestWaWebVersion());
+        this.waVersion = (version && version.join(".")) || "";
+        this.waVersionSrc = "live";
+      }
+      catch(e){
+        this.waVersionSrc = "default:" + String(e.message || "").slice(0, 60);
+        console.warn("⚠️ دریافت نسخه واتساپ ناموفق — از پیش‌فرض استفاده می‌شود");
+      }
 
       const sock = makeWASocket({
         version,
@@ -3603,6 +3610,8 @@ app.get("/api/admin/users", (req, res) => {
       gid, email: u.meta.email || "", name: u.meta.name || "", picture: u.meta.picture || "",
       connected: u.connectionState === "connected", state: u.connectionState,
       botNumber: u.botNumber || null,
+      lastCode: (u.lastCode === undefined ? null : u.lastCode), lastError: (u.lastErrorMsg || "").slice(0, 120),
+      waVersion: u.waVersion || "", waVersionSrc: u.waVersionSrc || "", failCount: u.failCount || 0,
       receipts: rc,
       groups: (u.runtimeConfig.targetGroups || []).length,
       confirmEnabled: !!(u.confirmCfg && u.confirmCfg.enabled),
