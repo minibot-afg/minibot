@@ -296,7 +296,8 @@ const MSG_PDF_ERROR = "❌ خطا در پردازش PDF. لطفاً عکس وا�
 const WA_BACKOFF = [5000, 15000, 45000, 120000, 300000, 600000];
 const WA_DEAD_AFTER = 4;
 const WA_DEAD_CODES = [405, 403, 500];
-const WA_PAIR_BLOCK = 30 * 60 * 1000; /* v29.2: انتظار پس از رد شدن لینک دستگاه جدید */
+/* v28.9: انتظار پله‌ای پس از رد شدن «لینک دستگاه جدید» (405/403/500 بدون creds) */
+const WA_PAIR_STEPS = [20000, 60000, 180000, 300000, 600000];
 
 const REACTION_PROCESSING = "🔍";
 const REACTION_DUPLICATE = "❌";
@@ -2588,6 +2589,7 @@ class UserBot {
         this.connectionState = "connected";
         this.currentQR = null; this.currentQRImage = null;
         this.failCount = 0; /* v29.1: اتصال برقرار شد — شمارنده‌ی شکست صفر */
+        this.pairBlockCount = 0;
         this.botJid = sock.user.id;
         this.botNumber = this.botJid.split(":")[0].split("@")[0];
         console.log("✅ [" + this.gid.slice(0, 10) + "] متصل شد | شماره:", this.botNumber);
@@ -2626,8 +2628,10 @@ class UserBot {
            تلاش پشت‌سرهم فقط بلاک را طولانی‌تر می‌کند، پس نیم‌ساعت صبر می‌کنیم. */
         const hasCreds = fs.existsSync(path.join(this.authDir, "creds.json"));
         if(!hasCreds && WA_DEAD_CODES.includes(nCode)){
-          const wait = WA_PAIR_BLOCK + Math.floor(Math.random() * 5 * 60 * 1000);
-          console.log("🚫 [" + this.gid.slice(0, 10) + "] واتساپ اتصال دستگاه جدید را رد کرد (کد " + nCode + ") — تلاش بعدی " + Math.round(wait / 60000) + " دقیقه دیگر. از گوشی، دستگاه‌های قدیمیِ لینک‌شده را بردار.");
+          /* v28.9: انتظار پله‌ای، نه ۳۰ دقیقه‌ی ثابت — کاربر نباید نیم‌ساعت بدون QR بماند */
+          this.pairBlockCount = (this.pairBlockCount || 0) + 1;
+          const wait = WA_PAIR_STEPS[Math.min(this.pairBlockCount - 1, WA_PAIR_STEPS.length - 1)] + Math.floor(Math.random() * 15000);
+          console.log("🚫 [" + this.gid.slice(0, 10) + "] واتساپ اتصال دستگاه جدید را رد کرد (کد " + nCode + ") — تلاش بعدی " + Math.round(wait / 1000) + " ثانیه دیگر (نوبت " + this.pairBlockCount + "). از گوشی، دستگاه‌های قدیمیِ لینک‌شده را بردار.");
           setTimeout(() => this.connect().catch(() => {}), wait);
           return;
         }
@@ -3926,7 +3930,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.8", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.9", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -4131,6 +4135,8 @@ app.get("/api/status", (req, res) => {
   if(!ov.allowDup) cfg.enabled = false; /* نمایش وضعیت واقعی: بخش قفل = تیک خاموش */
   res.json({
     state: u.connectionState, qr: u.currentQR, qrImage: u.currentQRImage, botNumber: u.botNumber,
+    /* v28.9: کد خطای آخر و شمارنده‌ها برای عیب‌یابی اتصال در پنل */
+    lastCode: (u.lastCode === undefined ? null : u.lastCode), lastError: u.lastErrorMsg || "", failCount: u.failCount || 0,
     groups: u.groupsCache, config: cfg,
     features: featureMap(u.gid),
     models: { text: TEXT_MODEL, vision: VISION_MODEL },
@@ -4146,17 +4152,27 @@ app.post("/api/pair", async (req, res) => {
   let phone = String((req.body || {}).phone || "").replace(/[^0-9]/g, "");
   if(phone.startsWith("00")) phone = phone.slice(2);
   if(phone.length < 9 || phone.length > 15) return res.status(400).json({ ok: false, error: "شماره را با کد کشور و کامل وارد کن (مثل 93745872028)" });
+  if(phone.startsWith("0")) return res.status(400).json({ ok: false, error: "شماره را بدون صفر اول و با کد کشور بفرست (مثل 93745872028)" });
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   try{
-    if(!u.sock) u.connect().catch(e => console.error("خطای اتصال:", e.message));
+    /* v28.9: کد اتصال به QR نیاز ندارد. قبلاً تا آمدن QR صبر می‌کرد؛
+       اگر واتساپ نشست را رد می‌کرد (405) هیچ QR‌ای نمی‌آمد و درخواست کد هم شکست می‌خورد. */
+    if(!u.sock && !u.connecting) u.connect().catch(e => console.error("خطای اتصال:", e.message));
     let waited = 0;
-    while(waited < 25000 && !(u.sock && u.currentQR) && u.connectionState !== "connected"){ await sleep(500); waited += 500; }
+    while(waited < 20000 && !u.sock && u.connectionState !== "connected"){ await sleep(400); waited += 400; }
     if(u.connectionState === "connected") return res.json({ ok: false, error: "واتساپ از قبل متصل است" });
     if(!u.sock) return res.status(503).json({ ok: false, error: "ربات آماده نشد — چند لحظه بعد دوباره تلاش کن" });
+
+    /* سوکت ساخته شد؛ کمی صبر تا اتصال وب‌سوکت باز شود (بدون نیاز به QR) */
     waited = 0;
-    while(waited < 15000 && !u.currentQR && u.connectionState !== "connected"){ await sleep(500); waited += 500; }
+    while(waited < 8000 && u.connectionState === "disconnected"){ await sleep(400); waited += 400; }
+    if(u.connectionState === "disconnected"){
+      const c = u.lastCode ? " (کد " + u.lastCode + ")" : "";
+      return res.status(503).json({ ok: false, error: "واتساپ فعلاً اتصال این دستگاه را قبول نمی‌کند" + c + " — از گوشی، دستگاه‌های قدیمیِ لینک‌شده را بردار و ۱ دقیقه بعد دوباره تلاش کن" });
+    }
+
     let lastErr = null, code = null;
-    for(let attempt = 1; attempt <= 2; attempt++){
+    for(let attempt = 1; attempt <= 3; attempt++){
       try{
         const raw = await u.sock.requestPairingCode(phone);
         code = String(raw || "").match(/.{1,4}/g).join("-");
@@ -4165,12 +4181,18 @@ app.post("/api/pair", async (req, res) => {
       }catch(e){
         lastErr = e;
         console.warn("تلاش " + attempt + " برای کد اتصال ناموفق:", e.message);
-        if(attempt < 2) await sleep(2000);
+        if(attempt < 3) await sleep(attempt * 3000);
       }
     }
     if(!code){
-      console.error("خطای نهایی کد اتصال:", lastErr && lastErr.message);
-      return res.status(500).json({ ok: false, error: "دریافت کد ناموفق بود" + (lastErr && lastErr.message ? " (" + lastErr.message + ")" : "") + " — دوباره تلاش کن" });
+      const msg = String((lastErr && lastErr.message) || "");
+      const rejected = /connection failure|405|403|bad request|500/i.test(msg);
+      return res.status(500).json({
+        ok: false,
+        error: rejected
+          ? "واتساپ درخواست کد را رد کرد — در واتساپ گوشی، «دستگاه‌های مرتبط» را باز کن، دستگاه‌های قدیمی را بردار و ۱ تا ۲ دقیقه بعد دوباره تلاش کن"
+          : "دریافت کد ناموفق بود" + (msg ? " (" + msg + ")" : "") + " — دوباره تلاش کن"
+      });
     }
     res.json({ ok: true, code });
   }catch(e){
