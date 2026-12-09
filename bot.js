@@ -1774,6 +1774,11 @@ function saveUserIndex(){
     fs.mkdirSync(USERS_DIR, { recursive: true });
     const local = path.join(USERS_DIR, "index.json");
     fs.writeFileSync(local, JSON.stringify({ users: idx }, null, 2));
+    /* v28.11: فهرست خالی هرگز روی نسخه ابریِ پُر نوشته نمی‌شود (جلوگیری از پاک شدن حساب‌ها) */
+    if(idx.length === 0){
+      console.warn("⚠️ فهرست کاربران خالی است — بازنویسی ابری انجام نشد");
+      return;
+    }
     if(cloudEnabled() && !cloudBlocked){
       let inCache = false;
       try{ inCache = pushedShaCache.get("users/index.json") === blobSha(local); }catch(e){}
@@ -3939,7 +3944,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.10", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.11", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
