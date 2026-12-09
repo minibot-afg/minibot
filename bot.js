@@ -23,7 +23,8 @@ const {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestWaWebVersion,
-  downloadMediaMessage
+  downloadMediaMessage,
+  Browsers
 } = require("@whiskeysockets/baileys");
 const { Boom } = require("@hapi/boom");
 const pino = require("pino");
@@ -2566,7 +2567,8 @@ class UserBot {
         logger: pino({ level: "silent" }),
         printQRInTerminal: false,
         auth: state,
-        browser: ["Ubuntu", "Chrome", "20.0.0"],
+        /* v28.12: امضای مرورگر واقعی — نسخه‌های ساختگی باعث رد شدن لینک دستگاه (405) می‌شوند */
+        browser: (() => { try{ return Browsers.ubuntu("Chrome"); }catch(e){ return ["Ubuntu","Chrome","22.04.4"]; } })(),
         markOnlineOnConnect: false,
         syncFullHistory: false
       });
@@ -3944,7 +3946,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.11", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.12", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
