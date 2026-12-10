@@ -1723,10 +1723,20 @@ async function ghDeletePaths(paths, message){
   }catch(e){ console.error("ghDeletePaths:", e.message); return 0; }
 }
 
-async function backupUser(gid, reason){
-  if(!cloudEnabled() || cloudBlocked || backupBusy || ghRateLimited()) return;
+async function backupUser(gid, reason, force){
+  /* v30.1: با force می‌توان بکاپ فوری از پنل ادمین گرفت (حتی بین چرخه‌ی ساعتی).
+     اگر بکاپ دیگری در جریان باشد، تا پایانش صبر می‌کند و بعد اجرا می‌شود. */
+  if(!cloudEnabled()) return { ok: false, error: "بکاپ ابری غیرفعال است (GITHUB_TOKEN ست نشده)" };
+  if(cloudBlocked) return { ok: false, error: "سهمیه گیت‌هاب تمام شده — بکاپ موقتاً مسدود است" };
+  if(!force && (backupBusy || ghRateLimited())) return { ok: false, busy: true };
   const u = users.get(gid);
-  if(!u) return;
+  if(!u) return { ok: false, error: "کاربر پیدا نشد" };
+  if(force && backupBusy){
+    const t0 = Date.now();
+    while(backupBusy && Date.now() - t0 < 20000) await new Promise(r => setTimeout(r, 250));
+    if(backupBusy) return { ok: false, error: "بکاپ دیگری در جریان است — چند لحظه بعد دوباره بزن" };
+  }
+  if(force && ghRateLimited()) return { ok: false, error: "محدودیت نرخ گیت‌هاب — کمی بعد دوباره بزن" };
   backupBusy = true;
   try{
     const remote = f => "users/" + gid + "/" + f;
@@ -1765,12 +1775,15 @@ async function backupUser(gid, reason){
     }
     if(!changed.length){
       console.log("☁️ بکاپ [" + gid.slice(0, 10) + "] " + reason + ": بدون تغییر");
+      return { ok: true, files: 0, changed: 0 };
     }else{
       const ok = await ghCommitPairs(changed, "backup: " + gid.slice(0, 10) + " (" + reason + ")");
       console.log("☁️ بکاپ [" + gid.slice(0, 10) + "] " + reason + ": " + (ok ? (ok + " فایل در چند درخواست") : "ناموفق — بعداً دوباره"));
+      return ok ? { ok: true, files: ok } : { ok: false, error: "پوش به گیت‌هاب ناموفق بود — بعداً دوباره" };
     }
   }catch(e){
     console.error("backup:", e.message);
+    return { ok: false, error: "خطا در بکاپ: " + e.message };
   }finally{
     backupBusy = false;
   }
@@ -3859,6 +3872,29 @@ app.post("/api/admin/user-features", (req, res) => {
 });
 
 /* v9.8.5: ساخت/ویرایش کاربر نام‌کاربری/رمز از پنل مدیریت */
+/* ---------- v30.1: بکاپ فوری از پنل ادمین ----------
+   با یک کلیک، همان لحظه بکاپ همان کاربر (یا همه) روی گیت‌هاب پوش می‌شود؛
+   منتظر چرخه‌ی ساعتی نمی‌ماند. */
+app.post("/api/admin/backup-now", async (req, res) => {
+  const gid = String((req.body || {}).gid || "").trim();
+  try{
+    if(gid){
+      if(!users.has(gid)) return res.json({ ok: false, error: "کاربر پیدا نشد" });
+      const r = await backupUser(gid, "دستی از پنل ادمین", true) || {};
+      return res.json(r.error ? { ok: false, error: r.error } : { ok: true, gid, files: r.files || 0 });
+    }
+    const results = [];
+    for(const g of Array.from(users.keys())){
+      const r = await backupUser(g, "دستی از پنل ادمین (همه)", true) || {};
+      results.push({ gid: g, ok: !r.error, files: r.files || 0, error: r.error || "" });
+    }
+    const failed = results.filter(x => !x.ok).length;
+    res.json({ ok: !failed, results, failed, total: results.length });
+  }catch(e){
+    res.json({ ok: false, error: "خطا در بکاپ: " + e.message });
+  }
+});
+
 app.get("/api/admin/credentials", (req, res) => {
   const list = Object.entries(credentials.users).map(([uname, rec]) => ({
     username: uname, gid: rec.gid, name: rec.name || "", createdAt: rec.createdAt || null,
@@ -4030,7 +4066,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.13", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.13", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
