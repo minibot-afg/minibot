@@ -2298,7 +2298,7 @@ class UserBot {
     };
 
     /* v10.6: کاربر تازه‌کار با قابلیت‌ها خاموش شروع می‌کند؛ خودش روشن می‌کند */
-    this.runtimeConfig = { targetGroups: [], allowedNumbers: [], enabled: false }; /* v12.3: همه گزینه‌ها پیش‌فرض خاموش */
+    this.runtimeConfig = { targetGroups: [], allowedNumbers: [], enabled: false, retentionDays: 0 }; /* v12.3: همه گزینه‌ها پیش‌فرض خاموش | v30: زمان‌سنج نگهداری فیش */
     this.receipts = { list: [] };
     this.receiptHashes = new Map(); /* v18: هش فایل → رکورد فیش */
     this.receiptsArchive = []; /* v10.7: آرشیو قدیمی receipts.json — فقط‌خواندنی */
@@ -2352,6 +2352,8 @@ class UserBot {
     this.loadConfig();
     this.loadReceipts();
     this.loadConfirm();
+    /* v30: زمان‌سنج نگهداری — پاک‌سازی هنگام بارگذاری */
+    try{ if(((this.runtimeConfig || {}).retentionDays || 0) > 0) this.purgeOldReceipts(); }catch(e){}
   }
 
   /* v10.3: درخواست‌های پرداخت اشتراک */
@@ -2438,6 +2440,8 @@ class UserBot {
         if(!arr.some(r => r.id === changed.id)) arr.push(changed);
         fs.mkdirSync(this.receiptsDir, { recursive: true });
         fs.writeFileSync(path.join(this.receiptsDir, day + ".json"), JSON.stringify({ list: arr }, null, 2));
+        /* v30: اعمال زمان‌سنج نگهداری بعد از هر ثبت */
+        if(((this.runtimeConfig || {}).retentionDays || 0) > 0) this.purgeOldReceipts();
       }else{
         /* حذف/پاک‌سازی: فایل‌های روزانه با فهرست فعلی بازسازی می‌شوند (اقدام نادر ادمین) */
         const live = new Set(this.receipts.list.map(r => r.id));
@@ -2455,6 +2459,43 @@ class UserBot {
         }
       }
     }catch(e){ console.error("saveReceipts:", e.message); }
+  }
+
+  /* v30: زمان‌سنج نگهداری فیش — حذف خودکار فیش‌های قدیمی‌تر از N روز (0 = خاموش)
+     فایل روزانه‌ی هر روز قدیمی‌تر از بازه پاک می‌شود، از فهرست و آرشیو هم برداشته می‌شود
+     و ایندکس هش بازسازی می‌شود تا تشخیص تکراری روی داده‌ی حذف‌شده کار نکند. */
+  purgeOldReceipts(days){
+    try{
+      const d = parseInt(days === undefined || days === null ? (this.runtimeConfig || {}).retentionDays : days, 10) || 0;
+      if(!(d > 0)) return 0;
+      const cutoff = Date.now() - d * 86400000;
+      const keep = r => !!(r && (r.timestamp || 0) >= cutoff);
+      const before = (this.receipts && this.receipts.list) ? this.receipts.list.length : 0;
+      if(!before) return 0;
+      const keptList = this.receipts.list.filter(keep);
+      const removed = before - keptList.length;
+      if(!removed) return 0;
+      this.receipts = { list: keptList };
+      const archBefore = (this.receiptsArchive || []).length;
+      this.receiptsArchive = (this.receiptsArchive || []).filter(keep);
+      for(const [day, arr] of Array.from(this.receiptsDayFiles || new Map())){
+        const kept = (arr || []).filter(keep);
+        const file = path.join(this.receiptsDir, day + ".json");
+        if(!kept.length){
+          this.receiptsDayFiles.delete(day);
+          try{ if(fs.existsSync(file)) fs.unlinkSync(file); }catch(e){}
+        }else if(kept.length !== arr.length){
+          this.receiptsDayFiles.set(day, kept);
+          try{ fs.writeFileSync(file, JSON.stringify({ list: kept }, null, 2)); }catch(e){}
+        }
+      }
+      if(archBefore !== this.receiptsArchive.length || fs.existsSync(this.receiptsFile)){
+        try{ fs.writeFileSync(this.receiptsFile, JSON.stringify({ list: this.receiptsArchive }, null, 2)); }catch(e){}
+      }
+      this.rebuildHashIndex();
+      console.log("🧹 [" + this.gid.slice(0, 10) + "] حذف خودکار " + removed + " فیش قدیمی‌تر از " + d + " روز — باقی‌مانده: " + keptList.length);
+      return removed;
+    }catch(e){ console.error("purgeOldReceipts:", e.message); return 0; }
   }
 
   getReceiptsForPanel(){
@@ -3989,7 +4030,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.13", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.13", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention"] }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -4425,6 +4466,32 @@ app.delete("/api/receipts", (req, res) => {
   res.json({ ok: true });
 });
 
+/* ---------- v30: زمان‌سنج نگهداری فیش‌ها ----------
+   کاربر مدت دلخواه (روز) را انتخاب می‌کند؛ فیش‌های قدیمی‌تر خودکار حذف می‌شوند.
+   days = 0 یعنی خاموش. اعمال فوری روی داده‌ی موجود + نگهداری در config.json */
+app.get("/api/retention", (req, res) => {
+  const u = req.user;
+  const days = parseInt((u.runtimeConfig || {}).retentionDays, 10) || 0;
+  const list = (u.receipts && u.receipts.list) || [];
+  let oldest = 0;
+  for(const r of list){ const t = r.timestamp || 0; if(t && (!oldest || t < oldest)) oldest = t; }
+  res.json({ ok: true, days, count: list.length, oldest: oldest || null });
+});
+
+app.post("/api/retention", (req, res) => {
+  const u = req.user;
+  const raw = (req.body || {}).days;
+  let days = parseInt(raw, 10);
+  if(isNaN(days) || days < 0) return res.json({ ok: false, error: "مقدار نامعتبر است" });
+  if(days > 365) days = 365;
+  u.runtimeConfig.retentionDays = days;
+  u.saveConfig();
+  const removed = u.purgeOldReceipts(days);
+  u.broadcastState();
+  u.broadcast({ type: "receipts", receipts: u.getReceiptsForPanel() });
+  res.json({ ok: true, days, removed, count: (u.receipts.list || []).length });
+});
+
 /* ---------- GROUPS / CONFIG ---------- */
 
 app.post("/api/select-group", (req, res) => {
@@ -4786,6 +4853,16 @@ setInterval(() => {
     }
     if(changed){ saveCredentials(); console.log("🧹 حساب‌های رایگان منقضی قدیمی پاک شدند"); }
   }catch(e){}
+}, 6 * 60 * 60 * 1000);
+
+/* v30: پاک‌سازی دوره‌ای فیش‌های قدیمی برای همه‌ی کاربران (هر ۶ ساعت) */
+setInterval(() => {
+  for(const u of users.values()){
+    try{
+      const n = u.purgeOldReceipts();
+      if(n){ u.broadcast({ type: "receipts", receipts: u.getReceiptsForPanel() }); }
+    }catch(e){}
+  }
 }, 6 * 60 * 60 * 1000);
 
 /* ==================================================
