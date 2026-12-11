@@ -2088,20 +2088,72 @@ const PLAN_DURATIONS = [
   { months: 12, days: 365 }
 ];
 
-/* v19: اشتراک فقط بر اساس تاریخ انقضا. هیچ پلنی خودکار ساخته نمی‌شود. */
+/* v31: تمدید خودکار اشتراک — هیچ کاربری بدون پلن نمی‌ماند.
+   هر کاربری که پلنش تمام شده یا اصلاً پلن ندارد، خودکار یک ماه (۳۰ روز) می‌گیرد.
+   پیش‌فرض روشن است و از پنل مدیریت قابل خاموش‌کردن / تغییر مدت است.
+   حساب‌های آزمایشی ۲۴ ساعته به‌طور پیش‌فرض مستثنا هستند (includeTrials = false). */
+const PLAN_AUTO_RENEW_DEFAULT = { enabled: true, days: 30, includeTrials: false };
+function planAutoRenewCfg(){
+  const d = PLAN_AUTO_RENEW_DEFAULT;
+  let s = null;
+  try{ s = adminState && adminState.planAutoRenew; }catch(e){ s = null; }
+  if(!s || typeof s !== "object") return { enabled: d.enabled, days: d.days, includeTrials: d.includeTrials };
+  const days = Math.max(1, Math.min(730, parseInt(s.days, 10) || d.days));
+  return { enabled: s.enabled !== false, days, includeTrials: s.includeTrials === true };
+}
+
+/* تمدید خودکار پلن: از همین لحظه، N روز (پیش‌فرض ۳۰) */
+function autoRenewPlan(u, now, credName){
+  const cfg = planAutoRenewCfg();
+  if(!cfg.enabled || !dataReady) return null;
+  try{
+    const prev = (u.meta && u.meta.plan) || {};
+    const days = cfg.days;
+    const months = (days % 30 === 0) ? Math.round(days / 30) : null;
+    const plan = {
+      months, days, at: now, expires: now + days * 86400000,
+      auto: true, autoRenewAt: now,
+      autoRenewCount: (Number(prev.autoRenewCount) || 0) + 1
+    };
+    u.meta.plan = plan;
+    u.saveMeta();
+    /* حساب آزمایشی (اگر خواسته شود) مهلتش هم تمدید می‌شود */
+    if(credName && credentials.users[credName] && credentials.users[credName].trial){
+      credentials.users[credName].expiresAt = plan.expires;
+      saveCredentials();
+    }
+    try{ backupSoon(u.gid, "تمدید خودکار اشتراک"); }catch(e){}
+    console.log("♻️ تمدید خودکار اشتراک [" + String(u.gid).slice(0, 10) + "]: " + days + " روز — تا " + new Date(plan.expires).toISOString());
+    return plan;
+  }catch(e){ console.error("autoRenewPlan:", e.message); return null; }
+}
+
+/* v19: اشتراک فقط بر اساس تاریخ انقضا + v31: تمدید خودکار وقتی تمام شد یا تنظیم نشده بود */
 function planInfo(gidBase){
   const u = users.get(gidBase) || ensureUser(gidBase, {});
   const now = Date.now();
-  const p = u.meta.plan || {};
+  let p = u.meta.plan || {};
   let expires = Number(p.expires) || 0;
   let days = p.days || null, months = p.months || null, trial = !!p.trial;
+  let credName = null;
   /* حساب آزمایشی ثبت‌نام: انقضا از رکورد نام‌کاربری خوانده می‌شود (بدون ذخیره‌ی پلن) */
   if(!expires){
     const tun = credForGid(gidBase), trec = tun && credentials.users[tun];
-    if(trec && trec.trial && trec.expiresAt){ expires = trec.expiresAt; days = 1; trial = true; }
+    if(trec && trec.trial && trec.expiresAt){ expires = trec.expiresAt; days = 1; trial = true; credName = tun; }
   }
-  const set = !!expires;
-  return { u, p, expires, days, months, trial, set, now, expired: set && now > expires };
+  let set = !!expires;
+  let expired = set && now > expires;
+  /* v31: هر پلن منقضی یا تنظیم‌نشده، خودکار یک ماهه می‌شود */
+  const cfg = planAutoRenewCfg();
+  const trialBlocked = trial && !cfg.includeTrials;
+  if((!set || expired) && !trialBlocked){
+    const rp = autoRenewPlan(u, now, credName);
+    if(rp){
+      p = rp; expires = rp.expires; days = rp.days; months = rp.months;
+      trial = false; set = true; expired = false;
+    }
+  }
+  return { u, p, expires, days, months, trial, set, now, expired, auto: !!(p && p.auto) };
 }
 
 /* برچسب اشتراک: «۶ ماهه» یا «۴۵ روزه» یا «تنظیم نشده» */
@@ -2124,15 +2176,19 @@ function planPublic(gidBase){
     daysLeft: i.set ? Math.max(0, Math.ceil((i.expires - i.now) / 86400000)) : 0,
     hoursLeft,
     isFree: !!i.trial, expired: i.set && i.expired,
+    auto: !!i.auto, autoRenew: !!i.auto,
     maxGroups: 0, dailyReceipts: 0, bothFeatures: true, usedToday: 0
   };
 }
 
-/* بررسی اعتبار اشتراک — false = منقضی یا تنظیم‌نشده */
+/* بررسی اعتبار اشتراک — false = منقضی
+   v31: پلن تنظیم‌نشده دیگر بلاک نمی‌کند (همان لحظه یک ماهه می‌شود)؛
+   در پنجره‌ی بازیابی داده هم هیچ کاربری بلاک نمی‌شود. */
 function usageBump(gidBase){
+  if(!dataReady) return true;
   const info = planInfo(gidBase);
-  if(!info.set) return false;   /* مدیر هنوز مدتی تعیین نکرده */
-  if(info.expired) return false;
+  if(!info.set) return true;    /* v31: خودکار یک ماهه شد */
+  if(info.expired) return false; /* فقط حساب آزمایشی منقضی */
   return true;                  /* بدون هیچ محدودیت دیگری */
 }
 
@@ -3542,6 +3598,15 @@ function loadAdmin(){
       adminState.defaults = (df && typeof df.allowDup === "boolean" && typeof df.allowConfirm === "boolean")
         ? { allowDup: df.allowDup, allowConfirm: df.allowConfirm }
         : { allowDup: false, allowConfirm: false };
+      /* v31: تنظیم تمدید خودکار اشتراک هم در admin.json نگه داشته می‌شود */
+      const ar = d && d.planAutoRenew;
+      if(ar && typeof ar === "object"){
+        adminState.planAutoRenew = {
+          enabled: ar.enabled !== false,
+          days: Math.max(1, Math.min(730, parseInt(ar.days, 10) || 30)),
+          includeTrials: ar.includeTrials === true
+        };
+      }
     }
   }catch(e){ console.error("loadAdmin:", e.message); }
 }
@@ -3736,7 +3801,7 @@ app.get("/api/admin/users", (req, res) => {
     });
   }
   list.sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
-  res.json({ ok: true, users: list, total: list.length, connected, receiptsTotal, defaults: adminDefaults() });
+  res.json({ ok: true, users: list, total: list.length, connected, receiptsTotal, defaults: adminDefaults(), planAutoRenew: planAutoRenewCfg() });
 });
 /* v10.7: جزئیات کامل یک کاربر برای پنل مدیریت */
 app.get("/api/admin/user-detail", (req, res) => {
@@ -3849,11 +3914,51 @@ app.post("/api/admin/user-plan", (req, res) => {
   else if(daysReq > 0 && daysReq <= 730){ days = daysReq; }
   else return res.status(400).json({ ok: false, error: "مدت نامعتبر — ماه (۱ تا ۲۴) یا روز (۱ تا ۷۳۰)" });
   const now = Date.now();
-  u.meta.plan = { months, days, at: now, expires: now + days * 86400000 };
+  u.meta.plan = { months, days, at: now, expires: now + days * 86400000, manual: true };
   u.saveMeta();
   backupSoon(gid, "plan-admin");
   res.json({ ok: true, plan: planPublic(gid) });
 });
+
+/* ---------- v31: تمدید خودکار اشتراک ----------
+   هیچ کاربری بدون پلن نمی‌ماند: پلن منقضی یا تنظیم‌نشده، خودکار یک ماهه می‌شود.
+   این تنظیم سراسری است و از پنل مدیریت قابل تغییر/خاموش‌کردن است. */
+app.get("/api/admin/plan-auto-renew", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({ ok: true, config: planAutoRenewCfg() });
+});
+app.post("/api/admin/plan-auto-renew", (req, res) => {
+  const b = req.body || {};
+  const cur = planAutoRenewCfg();
+  const cfg = {
+    enabled: (typeof b.enabled === "boolean") ? b.enabled : cur.enabled,
+    days: (b.days === undefined || b.days === null || b.days === "")
+      ? cur.days
+      : Math.max(1, Math.min(730, parseInt(b.days, 10) || cur.days)),
+    includeTrials: (typeof b.includeTrials === "boolean") ? b.includeTrials : cur.includeTrials
+  };
+  adminState.planAutoRenew = cfg;
+  saveAdmin();
+  console.log("♻️ تنظیم تمدید خودکار اشتراک:", JSON.stringify(cfg));
+  res.json({ ok: true, config: cfg });
+});
+
+/* پیمایش همه‌ی کاربران و تمدید پلن‌های منقضی/تنظیم‌نشده */
+function sweepPlans(reason){
+  if(!dataReady) return 0;
+  let n = 0;
+  try{
+    for(const gid of Array.from(users.keys())){
+      const u = users.get(gid);
+      if(!u) continue;
+      const before = JSON.stringify((u.meta && u.meta.plan) || null);
+      planInfo(gid);
+      if(JSON.stringify((u.meta && u.meta.plan) || null) !== before) n++;
+    }
+    if(n) console.log("♻️ تمدید خودکار اشتراک (" + (reason || "دوره‌ای") + "): " + n + " کاربر");
+  }catch(e){ console.error("sweepPlans:", e.message); }
+  return n;
+}
 
 
 /* v12.3: تنظیم دسترسی امکانات هر کاربر — از پنل مدیریت */
@@ -4066,7 +4171,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "28.13", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now"] }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "31.0", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -4891,6 +4996,9 @@ setInterval(() => {
   }catch(e){}
 }, 6 * 60 * 60 * 1000);
 
+/* v31: تمدید خودکار پلن‌ها هر ۶ ساعت — حتی اگر کاربر هیچ پیامی نفرستد */
+setInterval(() => { try{ sweepPlans("دوره‌ای"); }catch(e){} }, 6 * 60 * 60 * 1000);
+
 /* v30: پاک‌سازی دوره‌ای فیش‌های قدیمی برای همه‌ی کاربران (هر ۶ ساعت) */
 setInterval(() => {
   for(const u of users.values()){
@@ -4928,6 +5036,8 @@ setInterval(() => {
 
     restoreAllFromGithub().finally(() => {
       dataReady = true; /* v18.1: از این لحظه ساخت پلن پیش‌فرض مجاز است */
+      /* v31: بعد از بازیابی، هر پلن منقضی/گم‌شده خودکار یک ماهه می‌شود */
+      try{ sweepPlans("استارت"); }catch(e){ console.error("sweep start:", e.message); }
       ensureModels().catch(e => console.error("خطای اولیه مدل‌ها:", e.message));
     });
   });
