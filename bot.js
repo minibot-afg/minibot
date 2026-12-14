@@ -3717,6 +3717,11 @@ function otpSentToday(st){
   for(const k in st.numbers){ const r = st.numbers[k]; if(r && r.dayKey === d) n += (r.dayCount || 0); }
   return n;
 }
+/* IP واقعی کلاینت — سرور پشت پراکسی (Render/Cloudflare) است و req.ip خودِ پراکسی است */
+function otpClientIp(req){
+  const xf = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+  return xf || String(req.headers["cf-connecting-ip"] || "") || req.ip || "?";
+}
 function otpIpOk(ip){
   const now = Date.now();
   const b = otpIpBuckets.get(ip) || { start: now, count: 0 };
@@ -4836,7 +4841,7 @@ app.post("/api/otp", (req, res) => {
 app.post("/api/public/otp/send", async (req, res) => {
   res.set("Cache-Control", "no-store");
   try{
-    if(!otpIpOk(req.ip || "?")) return res.status(429).json({ ok: false, error: "درخواست بیش از حد از این IP" });
+    if(!otpIpOk(otpClientIp(req))) return res.status(429).json({ ok: false, error: "درخواست بیش از حد از این IP" });
     const a = otpKeyAuth(req, true);
     if(!a.ok) return res.status(a.code).json({ ok: false, error: a.error });
     const gid = a.gid, key = a.key, st = a.st, u = a.u;
@@ -4889,7 +4894,7 @@ app.post("/api/public/otp/send", async (req, res) => {
 app.post("/api/public/otp/verify", (req, res) => {
   res.set("Cache-Control", "no-store");
   try{
-    if(!otpIpOk(req.ip || "?")) return res.status(429).json({ ok: false, error: "درخواست بیش از حد از این IP" });
+    if(!otpIpOk(otpClientIp(req))) return res.status(429).json({ ok: false, error: "درخواست بیش از حد از این IP" });
     const a = otpKeyAuth(req, false);
     if(!a.ok) return res.status(a.code).json({ ok: false, error: a.error });
     const gid = a.gid, st = a.st;
