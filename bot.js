@@ -36,6 +36,7 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const crypto = require("crypto");
+const zlib = require("zlib");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
 const execFileAsync = promisify(execFile);
@@ -2364,6 +2365,91 @@ function activeBotCount(){
 }
 
 /* ==================================================
+   v32.2: ورود با سشن — نشست آماده (creds.json) به‌جای QR یا کد اتصال
+   قالب‌های پذیرفته‌شده:
+   1) رشته‌ی ربات‌های دیگر مثل  KnightBot!<base64>   (base64 از gzip از creds.json)
+   2) base64 از gzip  یا  base64 از JSON
+   3) JSON خام creds.json
+   4) بسته‌ی کامل auth_info:  {"creds.json": {...}, "pre-key-1.json": {...}, ...}
+   ================================================== */
+
+/* نویسنده‌ی امن نشست — Buffer واقعی را به {type:"Buffer"} تبدیل می‌کند و
+   آبجکتی که از قبل به همان شکل سریال شده را دست نمی‌زند (وگرنه دوبار base64 می‌شود و نشست خراب می‌گردد) */
+function sessionReplacer(k, v){
+  /* JSON.stringify اول toJSON بافر را صدا می‌زند، پس بافر به شکل {type:"Buffer",data:[...]} می‌رسد */
+  if(Buffer.isBuffer(v)) return { type: "Buffer", data: v.toString("base64") };
+  if(v && v.type === "Buffer" && Array.isArray(v.data)) return { type: "Buffer", data: Buffer.from(v.data).toString("base64") };
+  if(v instanceof Uint8Array) return { type: "Buffer", data: Buffer.from(v).toString("base64") };
+  return v;
+}
+
+const SESSION_MAX_CHARS = 400000;
+
+/* رشته‌ی سشن → آبجکت JSON */
+function sessionDecode(raw){
+  if(raw && typeof raw === "object") return raw; /* اگر کلاینت آبجکت فرستاده باشد */
+  let s = String(raw === undefined || raw === null ? "" : raw).trim();
+  if(!s) throw new Error("سشن خالی است — رشته را کامل بچسبان");
+  if(s.length > SESSION_MAX_CHARS) throw new Error("حجم سشن بیش از حد مجاز است");
+
+  /* برچسب‌های متنی مثل KnightBot! یا data:...;base64, حذف می‌شوند */
+  s = s.replace(/^[A-Za-z][A-Za-z0-9 _-]{0,24}!\s*/, "").replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
+
+  if(/^[A-Za-z0-9+/=_-]+$/.test(s)){
+    let b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+    if(b64.length % 4) b64 += "=".repeat(4 - (b64.length % 4));
+    try{
+      let buf = Buffer.from(b64, "base64");
+      if(buf[0] === 0x1f && buf[1] === 0x8b){
+        try{ buf = zlib.gunzipSync(buf); }catch(e){ buf = null; }
+      }
+      if(buf && buf.length){
+        try{ return JSON.parse(buf.toString("utf8")); }catch(e){}
+      }
+    }catch(e){}
+  }
+
+  try{ return JSON.parse(s); }catch(e){}
+  throw new Error("سشن خوانده نشد — همان رشته‌ای که ربات مبدأ می‌دهد را کامل و بدون تغییر بچسبان");
+}
+
+/* هر قالب ورودی → نقشه‌ی فایل‌های auth_info */
+function sessionFiles(obj){
+  if(!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("ساختار سشن درست نیست");
+  const isCreds = o => !!(o && typeof o === "object" && o.noiseKey && o.signedIdentityKey && o.me);
+
+  const out = {};
+  if(isCreds(obj)){ out["creds.json"] = obj; return out; }
+
+  const src = (obj.files && typeof obj.files === "object") ? obj.files
+            : (obj.auth_info && typeof obj.auth_info === "object") ? obj.auth_info
+            : (obj.authInfo && typeof obj.authInfo === "object") ? obj.authInfo
+            : obj;
+
+  for(const [k, v] of Object.entries(src)){
+    const name = String(k).split(/[\\/]/).pop();
+    if(!/^[A-Za-z0-9._-]+\.json$/.test(name)) continue;
+    if(!v || typeof v !== "object") continue;
+    out[name] = v;
+  }
+  if(!out["creds.json"] && isCreds(obj.creds)) out["creds.json"] = obj.creds;
+  if(!out["creds.json"]) throw new Error("creds.json در این سشن پیدا نشد");
+  return out;
+}
+
+/* اعتبارسنجی creds — پیام خطای فارسی یا null */
+function sessionCredsError(creds){
+  if(!creds || typeof creds !== "object") return "creds.json معتبر نیست";
+  for(const k of ["noiseKey", "signedIdentityKey", "signedPreKey", "advSecretKey", "me"]){
+    if(!creds[k]) return "این سشن کامل نیست (فیلد " + k + " ندارد)";
+  }
+  const id = String((creds.me && creds.me.id) || "");
+  if(!/^\d{6,20}(:\d+)?@s\.whatsapp\.net$/.test(id)) return "شناسه‌ی واتساپ داخل سشن معتبر نیست";
+  if(creds.registered === false) return "این سشن ثبت نشده (registered=false) — باید سشنِ متصل‌شده باشد";
+  return null;
+}
+
+/* ==================================================
    USER BOT — یک نمونه کامل و ایزوله برای هر کاربر
    ================================================== */
 
@@ -3548,6 +3634,94 @@ class UserBot {
     setTimeout(() => this.connect().catch(() => {}), 3000);
   }
 
+  /* v32.2: ورود با سشن — نشست آماده جایگزین QR/کد اتصال می‌شود
+     خروجی: { ok, state, botNumber } یا { ok:false, error, code } */
+  async importSession(raw){
+    if(this.importing) throw new Error("یک سشن دیگر همین حالا در حال اتصال است — چند ثانیه بعد دوباره بزن");
+    const files = sessionFiles(sessionDecode(raw));
+    const bad = sessionCredsError(files["creds.json"]);
+    if(bad) throw new Error(bad);
+
+    const phone = String(files["creds.json"].me.id).split(":")[0].split("@")[0];
+    this.importing = true;
+    try{
+      return await this.applySession(files, phone);
+    }finally{
+      this.importing = false;
+    }
+  }
+
+  /* نوشتن فایل‌های نشست و اتصال دوباره — بدنه‌ی importSession */
+  async applySession(files, phone){
+    /* اگر اتصال قبلی در جریان است، کوتاه صبر می‌کنیم تا سوکتش ساخته و بعد بسته شود */
+    let guard = 0;
+    while(this.connecting && guard < 12000){
+      await new Promise(r => setTimeout(r, 250));
+      guard += 250;
+    }
+
+    /* اتصال فعلی فقط بسته می‌شود — logout نمی‌زنیم تا دستگاه فعلی از واتساپ حذف نشود */
+    try{ if(this.sock){ try{ this.sock.end(undefined); }catch(e){} } }catch(e){}
+    this.sock = null;
+    this.connecting = false;
+
+    try{ if(fs.existsSync(this.authDir)) fs.rmSync(this.authDir, { recursive: true, force: true }); }catch(e){}
+    fs.mkdirSync(this.authDir, { recursive: true });
+    let written = 0;
+    for(const [name, val] of Object.entries(files)){
+      try{
+        fs.writeFileSync(path.join(this.authDir, name), JSON.stringify(val, sessionReplacer));
+        written++;
+      }catch(e){ console.error("نوشتن فایل سشن [" + name + "]:", e.message); }
+    }
+    if(!written) throw new Error("فایل‌های سشن ذخیره نشد — دوباره تلاش کن");
+
+    /* کش هش ابری باطل شود تا نسخه‌ی ابری هم با نشست تازه هم‌گام شود */
+    for(const k of Array.from(pushedShaCache.keys())){
+      if(k.startsWith("users/" + this.gid + "/auth_info/")) pushedShaCache.delete(k);
+    }
+
+    this.loggedOut = false;
+    this.failCount = 0;
+    this.pairBlockCount = 0;
+    this.lastCode = null;
+    this.lastErrorMsg = "";
+    this.currentQR = null;
+    this.currentQRImage = null;
+    this.connectionState = "connecting";
+    this.broadcastState();
+    console.log("📥 [" + this.gid.slice(0, 10) + "] سشن وارد شد — شماره " + phone + " — اتصال...");
+    this.connect().catch(() => {});
+
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    let waited = 0;
+    while(waited < 30000 && this.connectionState !== "connected" && this.connectionState !== "disconnected"){
+      await sleep(500);
+      waited += 500;
+    }
+
+    if(this.connectionState === "connected"){
+      console.log("✅ [" + this.gid.slice(0, 10) + "] اتصال با سشن برقرار شد | شماره:", this.botNumber || phone);
+      return { ok: true, state: "connected", botNumber: this.botNumber || phone };
+    }
+
+    if(this.connectionState === "connecting"){
+      return { ok: true, state: "connecting", botNumber: phone };
+    }
+
+    const code = (this.lastCode === null || this.lastCode === undefined) ? null : Number(this.lastCode);
+    let error = "اتصال با این سشن برقرار نشد";
+    if(code === 401 || code === 403 || code === 405){
+      error = "واتساپ این سشن را قبول نکرد (کد " + code + ") — یا از «دستگاه‌های مرتبط» گوشی حذف شده، یا ربات دیگری همین حالا با همین سشن وصل است. اول ربات مبدأ را قطع کن و دوباره بزن";
+    }else if(code === 440){
+      error = "همین سشن از جای دیگری وصل است (کد 440) — اول ربات مبدأ را قطع کن، بعد دوباره تلاش کن";
+    }else if(code){
+      error = "واتساپ اتصال را بست (کد " + code + ")" + (this.lastErrorMsg ? " — " + this.lastErrorMsg : "");
+    }
+    console.warn("⚠️ [" + this.gid.slice(0, 10) + "] ورود با سشن ناموفق — کد:", code, "|", error);
+    return { ok: false, state: this.connectionState, error: error, code: code };
+  }
+
   /* ---------- WHATSAPP LOGOUT ---------- */
   async waLogout(){
     try{
@@ -4328,7 +4502,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "32.1", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "32.2", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -4664,6 +4838,22 @@ app.post("/api/pair", async (req, res) => {
   }catch(e){
     console.error("خطای کد اتصال:", e.message);
     res.status(500).json({ ok: false, error: "خطای غیرمنتظره — دوباره تلاش کن" });
+  }
+});
+
+/* v32.2: ورود با سشن — نشست آماده (creds.json) به‌جای QR یا کد اتصال
+   body: { session: "KnightBot!H4sIA..." }  یا  { session: { ...creds } } */
+app.post("/api/session-import", async (req, res) => {
+  const u = req.user;
+  const body = req.body || {};
+  const raw = body.session || body.creds || body.text || body.data;
+  if(!raw) return res.status(400).json({ ok: false, error: "رشته‌ی سشن خالی است — کادر سشن را پر کن" });
+  try{
+    const out = await u.importSession(raw);
+    res.status(out.ok ? 200 : 400).json(out);
+  }catch(e){
+    console.error("خطای ورود با سشن [" + u.gid.slice(0, 10) + "]:", e.message);
+    res.status(400).json({ ok: false, error: e.message });
   }
 });
 
