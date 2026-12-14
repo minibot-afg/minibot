@@ -1753,6 +1753,7 @@ async function backupUser(gid, reason, force){
     if(fs.existsSync(u.configFile)) files.push([remote("config.json"), u.configFile]);
     if(fs.existsSync(u.confirmFile)) files.push([remote("confirm.json"), u.confirmFile]);
     if(fs.existsSync(u.planReqFile)) files.push([remote("plan-req.json"), u.planReqFile]);
+    if(fs.existsSync(u.otpFile)) files.push([remote("otp.json"), u.otpFile]); /* v32 */
     if(fs.existsSync(u.authDir)){
       fs.readdirSync(u.authDir).forEach(f => {
         const p = path.join(u.authDir, f);
@@ -1951,6 +1952,7 @@ async function restoreAllFromGithub(){
           take("users/" + gid + "/config.json", u.configFile);
           take("users/" + gid + "/confirm.json", u.confirmFile);
           take("users/" + gid + "/plan-req.json", u.planReqFile);
+          take("users/" + gid + "/otp.json", u.otpFile); /* v32 */
           /* نشست واتساپ — کل پوشه یکجا */
           const srcAuth = path.join(cloudDir, "users", gid, "auth_info");
           if(fs.existsSync(srcAuth)){
@@ -1997,6 +1999,7 @@ async function restoreAllFromGithub(){
           if(!fs.existsSync(u.configFile)) await ghGetFile("users/" + gid + "/config.json", u.configFile);
           if(!fs.existsSync(u.confirmFile)) await ghGetFile("users/" + gid + "/confirm.json", u.confirmFile);
           if(!fs.existsSync(u.planReqFile)) await ghGetFile("users/" + gid + "/plan-req.json", u.planReqFile);
+          if(!fs.existsSync(u.otpFile)) await ghGetFile("users/" + gid + "/otp.json", u.otpFile); /* v32 */
           /* نشست */
           const r = await ghApi("GET", "/repos/" + GH_REPO + "/contents/users/" + gid + "/auth_info");
           if(r.ok){
@@ -2356,6 +2359,7 @@ class UserBot {
     this.receiptsDir = path.join(this.dir, "receipts"); /* v10.7: فیش‌های روزانه */
     this.confirmFile = path.join(this.dir, "confirm.json");
     this.planReqFile = path.join(this.dir, "plan-req.json");
+    this.otpFile = path.join(this.dir, "otp.json"); /* v32: کلیدهای OTP API */
 
     this.meta = {
       gid,
@@ -2435,6 +2439,14 @@ class UserBot {
   }
   savePlanReq(){
     try{ fs.writeFileSync(this.planReqFile, JSON.stringify(this.planReq || [], null, 2)); }catch(e){}
+  }
+  /* v32: OTP API — کلیدها فقط هش‌شده ذخیره می‌شوند */
+  loadOtp(){
+    this.otp = null;
+    try{ return otpStateFor(this.gid); }catch(e){ return null; }
+  }
+  saveOtp(){
+    try{ return otpSave(this.gid); }catch(e){ return null; }
   }
 
   loadConfig(){
@@ -3579,7 +3591,9 @@ function adminOverrides(gid){
 }
 /* v12.3: دسترسی امکانات هر کاربر — فقط از پنل مدیریت تعیین می‌شود
    کاربر بدون اجازه: هیچ اثری از امکانات نیست — گزینه مخفی و فرمان کاملاً بی‌صدا */
-const FEATURE_CATALOG = []; /* v24: فعلاً هیچ امکان اختیاری‌ای وجود ندارد */
+const FEATURE_CATALOG = [ /* v32: امکانات اختیاری — از پنل ادمین روشن/خاموش می‌شوند */
+  { id: "otp_api", name: "OTP API", desc: "ارسال کد یک‌بارمصرف از واتساپ خودِ کاربر با کلید API" }
+];
 function featureAllowed(gid, id){
   const rec = adminState.users[gid];
   return !!(rec && rec.features && rec.features[id] === true);
@@ -3638,6 +3652,105 @@ function savePay(){
 }
 loadPay();
 
+/* ==================================================
+   v32: OTP API — کد یک‌بارمصرف از واتساپ خودِ کاربر
+   کاربر امکان را روشن می‌کند، کلید می‌گیرد و اپ خودش با همان کلید درخواست می‌دهد؛
+   کد با نشست واتساپ همان کاربر به شماره مقصد می‌رود.
+   کلیدها فقط به صورت هش SHA-256 ذخیره می‌شوند؛ کدها فقط در حافظه و ۳ دقیقه.
+   ================================================== */
+const OTP_DEFAULT_TEMPLATE = "کد تأیید شما: {code}\nاین کد ۳ دقیقه اعتبار دارد.";
+const OTP_CODE_TTL = 3 * 60 * 1000;
+const OTP_MAX_TRIES = 5;
+const OTP_GAP_MS = 60 * 1000;
+const OTP_HOUR_MAX = 5;
+const OTP_DAY_MAX = 20;
+const OTP_IP_PER_MIN = 120;
+const OTP_MIN_DAILY = 1;
+const OTP_MAX_DAILY = 5000;
+const OTP_MAX_KEYS = 5;
+
+const otpCodes = new Map();      /* gid|phone → { hash, exp, tries } */
+const otpKeyIndex = new Map();   /* keyHash → { gid, id } */
+const otpIpBuckets = new Map();  /* ip → { start, count } */
+
+function otpHash(s){ return crypto.createHash("sha256").update(String(s)).digest("hex"); }
+function otpToday(){ return new Date().toISOString().slice(0, 10); }
+function otpEmptyState(){
+  return { enabled: false, keys: [], template: "", dailyLimit: 100,
+    stats: { sent: 0, verified: 0, failed: 0, lastError: "", lastAt: 0 }, numbers: {} };
+}
+function otpFileFor(gid){ return path.join(USERS_DIR, gid, "otp.json"); }
+function otpStateFor(gid){
+  const u = users.get(gid);
+  if(u && u.otp) return u.otp;
+  const st = otpEmptyState();
+  try{
+    const f = otpFileFor(gid);
+    if(fs.existsSync(f)) Object.assign(st, JSON.parse(fs.readFileSync(f, "utf8")) || {});
+  }catch(e){ console.error("loadOtp:", e.message); }
+  st.keys = Array.isArray(st.keys) ? st.keys.filter(k => k && k.hash && k.id) : [];
+  st.numbers = (st.numbers && typeof st.numbers === "object") ? st.numbers : {};
+  st.stats = Object.assign(otpEmptyState().stats, st.stats || {});
+  st.dailyLimit = Math.max(OTP_MIN_DAILY, Math.min(OTP_MAX_DAILY, parseInt(st.dailyLimit, 10) || 100));
+  st.template = String(st.template || "");
+  st.enabled = st.enabled === true;
+  if(u) u.otp = st;
+  for(const k of st.keys) if(!k.revoked) otpKeyIndex.set(k.hash, { gid, id: k.id });
+  return st;
+}
+function otpSave(gid){
+  const st = otpStateFor(gid);
+  try{
+    fs.mkdirSync(path.dirname(otpFileFor(gid)), { recursive: true });
+    fs.writeFileSync(otpFileFor(gid), JSON.stringify(st, null, 2));
+  }catch(e){ console.error("otpSave:", e.message); }
+  try{ scheduleBackup(gid); }catch(e){}
+}
+function otpPublicKey(k){
+  return { id: k.id, label: k.label || "", prefix: k.prefix || "", last4: k.last4 || "",
+    createdAt: k.createdAt || null, revoked: !!k.revoked, revokedAt: k.revokedAt || null,
+    dayCount: k.dayCount || 0 };
+}
+function otpSentToday(st){
+  const d = otpToday();
+  let n = 0;
+  for(const k in st.numbers){ const r = st.numbers[k]; if(r && r.dayKey === d) n += (r.dayCount || 0); }
+  return n;
+}
+function otpIpOk(ip){
+  const now = Date.now();
+  const b = otpIpBuckets.get(ip) || { start: now, count: 0 };
+  if(now - b.start > 60000){ b.start = now; b.count = 0; }
+  b.count++;
+  otpIpBuckets.set(ip, b);
+  if(otpIpBuckets.size > 5000){
+    for(const kv of Array.from(otpIpBuckets)){ if(now - kv[1].start > 120000) otpIpBuckets.delete(kv[0]); }
+  }
+  return b.count <= OTP_IP_PER_MIN;
+}
+/* احراز کلید عمومی — فقط هدر x-api-key، بیرون از لاگین پنل */
+function otpKeyAuth(req, needSock){
+  const raw = String(req.headers["x-api-key"] || "").trim();
+  if(!raw) return { code: 401, error: "کلید API ارسال نشده (هدر x-api-key)" };
+  const h = otpHash(raw);
+  let hit = otpKeyIndex.get(h);
+  if(!hit){
+    for(const gid of users.keys()) otpStateFor(gid);
+    hit = otpKeyIndex.get(h);
+  }
+  if(!hit) return { code: 401, error: "کلید API نامعتبر است" };
+  const st = otpStateFor(hit.gid);
+  const key = st.keys.find(k => k.id === hit.id);
+  if(!key || key.revoked) return { code: 401, error: "این کلید باطل شده است" };
+  const u = users.get(hit.gid);
+  if(!u) return { code: 401, error: "حساب پیدا نشد" };
+  if(!featureAllowed(hit.gid, "otp_api")) return { code: 403, error: "امکان OTP API برای این حساب فعال نیست" };
+  if(!st.enabled) return { code: 403, error: "OTP API برای این حساب خاموش است" };
+  if(!usageBump(hit.gid)) return { code: 409, error: "اشتراک این حساب منقضی شده است" };
+  if(needSock && !u.sock) return { code: 409, error: "واتساپ این حساب متصل نیست" };
+  return { ok: true, gid: hit.gid, key, st, u };
+}
+
 /* یافتن درخواست پرداخت در همه کاربران */
 function findPlanRequest(id){
   for(const [key, u] of users.entries()){
@@ -3654,7 +3767,7 @@ app.use("/api/admin", (req, res, next) => {
   res.set({
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, x-admin-key, x-server",
+    "Access-Control-Allow-Headers": "Content-Type, x-admin-key, x-server, x-api-key",
     "Access-Control-Max-Age": "86400",
     "Cache-Control": "no-store"
   });
@@ -3961,6 +4074,11 @@ function sweepPlans(reason){
 }
 
 
+/* v32: فهرست امکانات اختیاری برای پنل ادمین */
+app.get("/api/admin/feature-catalog", (req, res) => {
+  res.json({ ok: true, features: FEATURE_CATALOG.map(f => ({ id: f.id, name: f.name, desc: f.desc || "" })) });
+});
+
 /* v12.3: تنظیم دسترسی امکانات هر کاربر — از پنل مدیریت */
 app.post("/api/admin/user-features", (req, res) => {
   const gid = String((req.body || {}).gid || "");
@@ -4145,7 +4263,7 @@ app.use("/api", (req, res, next) => {
       "Access-Control-Allow-Origin": o,
       "Access-Control-Allow-Credentials": "true",
       "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, x-admin-key, x-server",
+      "Access-Control-Allow-Headers": "Content-Type, x-admin-key, x-server, x-api-key",
       "Vary": "Origin"
     });
   }
@@ -4171,7 +4289,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "31.0", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "32.0", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -4632,6 +4750,175 @@ app.post("/api/retention", (req, res) => {
   u.broadcast({ type: "receipts", receipts: u.getReceiptsForPanel() });
   res.json({ ok: true, days, removed, count: (u.receipts.list || []).length });
 });
+
+/* ---------- v32: OTP API — پنل کاربر ----------
+   کاربر خودش امکان را روشن می‌کند، کلید می‌سازد و قالب پیام را می‌نویسد.
+   اجازه‌ی داشتن امکان از پنل ادمین (FEATURE_CATALOG) می‌آید. */
+app.get("/api/otp", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const u = req.user;
+  const st = otpStateFor(u.gid);
+  res.json({
+    ok: true,
+    feature: featureAllowed(u.gid, "otp_api"),
+    enabled: !!st.enabled,
+    template: st.template || OTP_DEFAULT_TEMPLATE,
+    defaultTemplate: OTP_DEFAULT_TEMPLATE,
+    dailyLimit: st.dailyLimit,
+    sentToday: otpSentToday(st),
+    keys: st.keys.map(otpPublicKey),
+    stats: st.stats,
+    connected: !!u.sock,
+    limits: { codeTtl: Math.round(OTP_CODE_TTL / 1000), maxTries: OTP_MAX_TRIES, gap: Math.round(OTP_GAP_MS / 1000), perHour: OTP_HOUR_MAX, perDay: OTP_DAY_MAX, maxKeys: OTP_MAX_KEYS }
+  });
+});
+
+app.post("/api/otp", (req, res) => {
+  const u = req.user;
+  if(!featureAllowed(u.gid, "otp_api")){
+    return res.status(403).json({ ok: false, error: "امکان OTP API برای شما فعال نشده است — از پشتیبانی بخواهید" });
+  }
+  const st = otpStateFor(u.gid);
+  const b = req.body || {};
+  const action = String(b.action || "").trim();
+  const save = () => { otpSave(u.gid); try{ u.broadcastState(); }catch(e){} };
+
+  if(action === "enable"){
+    st.enabled = true; save();
+    return res.json({ ok: true, enabled: true, template: st.template || OTP_DEFAULT_TEMPLATE, dailyLimit: st.dailyLimit });
+  }
+  if(action === "disable"){
+    st.enabled = false; save();
+    return res.json({ ok: true, enabled: false });
+  }
+  if(action === "new-key"){
+    const active = st.keys.filter(k => !k.revoked).length;
+    if(active >= OTP_MAX_KEYS) return res.json({ ok: false, error: "حداکثر " + OTP_MAX_KEYS + " کلید فعال — یکی را باطل کن" });
+    const raw = "mb_live_" + crypto.randomBytes(24).toString("hex");
+    const key = {
+      id: crypto.randomBytes(6).toString("hex"),
+      label: String(b.label || "").trim().slice(0, 40) || ("کلید " + (st.keys.length + 1)),
+      hash: otpHash(raw), prefix: raw.slice(0, 12), last4: raw.slice(-4),
+      createdAt: Date.now(), revoked: false, dayKey: "", dayCount: 0
+    };
+    st.keys.push(key);
+    otpKeyIndex.set(key.hash, { gid: u.gid, id: key.id });
+    save();
+    console.log("🔑 [OTP] کلید تازه برای «" + (u.meta.name || u.gid.slice(0, 10)) + "»");
+    return res.json({ ok: true, key: raw, info: otpPublicKey(key), keys: st.keys.map(otpPublicKey) });
+  }
+  if(action === "revoke"){
+    const key = st.keys.find(k => k.id === String(b.id || ""));
+    if(!key) return res.json({ ok: false, error: "کلید پیدا نشد" });
+    key.revoked = true; key.revokedAt = Date.now();
+    otpKeyIndex.delete(key.hash);
+    save();
+    return res.json({ ok: true, keys: st.keys.map(otpPublicKey) });
+  }
+  if(action === "template"){
+    const t = String(b.text || "").trim();
+    if(t.length > 300) return res.json({ ok: false, error: "متن قالب بلند است (حداکثر ۳۰۰ نویسه)" });
+    if(t && t.indexOf("{code}") < 0) return res.json({ ok: false, error: "قالب باید شامل {code} باشد" });
+    st.template = t; save();
+    return res.json({ ok: true, template: st.template || OTP_DEFAULT_TEMPLATE });
+  }
+  if(action === "limit"){
+    const n = parseInt(b.dailyLimit, 10);
+    if(isNaN(n)) return res.json({ ok: false, error: "عدد نامعتبر است" });
+    st.dailyLimit = Math.max(OTP_MIN_DAILY, Math.min(OTP_MAX_DAILY, n));
+    save();
+    return res.json({ ok: true, dailyLimit: st.dailyLimit });
+  }
+  res.json({ ok: false, error: "اکشن نامعتبر است" });
+});
+
+/* ---------- v32: OTP API — مسیرهای عمومی (فقط x-api-key) ---------- */
+app.post("/api/public/otp/send", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try{
+    if(!otpIpOk(req.ip || "?")) return res.status(429).json({ ok: false, error: "درخواست بیش از حد از این IP" });
+    const a = otpKeyAuth(req, true);
+    if(!a.ok) return res.status(a.code).json({ ok: false, error: a.error });
+    const gid = a.gid, key = a.key, st = a.st, u = a.u;
+    const b = req.body || {};
+    const phone = normPhone(b.phone);
+    if(!phone || phone.length < 8 || phone.length > 15) return res.status(400).json({ ok: false, error: "شماره نامعتبر است" });
+    const now = Date.now();
+    const day = otpToday();
+    /* سقف روزانه هر کلید */
+    if(key.dayKey !== day){ key.dayKey = day; key.dayCount = 0; }
+    if((key.dayCount || 0) >= st.dailyLimit){
+      st.stats.lastError = "سقف روزانه کلید پر شد"; st.stats.lastAt = now; otpSave(gid);
+      return res.status(429).json({ ok: false, error: "سقف روزانه این کلید پر شده است" });
+    }
+    /* محدودیت‌های هر شماره */
+    const rec = st.numbers[phone] || { lastSent: 0, hourStart: 0, hourCount: 0, dayKey: "", dayCount: 0 };
+    if(rec.lastSent && now - rec.lastSent < OTP_GAP_MS){
+      const wait = Math.ceil((OTP_GAP_MS - (now - rec.lastSent)) / 1000);
+      return res.status(429).json({ ok: false, error: "برای این شماره کمی صبر کن", retryAfter: wait });
+    }
+    if(rec.dayKey !== day){ rec.dayKey = day; rec.dayCount = 0; }
+    if((rec.dayCount || 0) >= OTP_DAY_MAX) return res.status(429).json({ ok: false, error: "سقف روزانه این شماره پر شده است" });
+    if(!rec.hourStart || now - rec.hourStart > 3600000){ rec.hourStart = now; rec.hourCount = 0; }
+    if((rec.hourCount || 0) >= OTP_HOUR_MAX) return res.status(429).json({ ok: false, error: "سقف ساعتی این شماره پر شده است" });
+    /* قالب */
+    const tpl = String(b.template || st.template || OTP_DEFAULT_TEMPLATE);
+    if(tpl.indexOf("{code}") < 0) return res.status(400).json({ ok: false, error: "قالب باید شامل {code} باشد" });
+    const code = String(crypto.randomInt(100000, 1000000));
+    const jid = phone + "@s.whatsapp.net";
+    try{
+      await u.sock.sendMessage(jid, { text: tpl.replace(/\{code\}/g, code) });
+    }catch(e){
+      st.stats.lastError = "ارسال ناموفق: " + ((e && e.message) ? e.message : "خطا");
+      st.stats.lastAt = now; otpSave(gid);
+      return res.status(502).json({ ok: false, error: "ارسال از واتساپ ناموفق بود" });
+    }
+    otpCodes.set(gid + "|" + phone, { hash: otpHash(code), exp: now + OTP_CODE_TTL, tries: 0 });
+    rec.lastSent = now; rec.hourCount = (rec.hourCount || 0) + 1; rec.dayCount = (rec.dayCount || 0) + 1;
+    st.numbers[phone] = rec;
+    key.dayCount = (key.dayCount || 0) + 1;
+    st.stats.sent = (st.stats.sent || 0) + 1; st.stats.lastAt = now; st.stats.lastError = "";
+    otpSave(gid);
+    res.json({ ok: true, sent: true, phone, expiresIn: Math.round(OTP_CODE_TTL / 1000) });
+  }catch(e){
+    console.error("otp/send:", e.message);
+    res.status(500).json({ ok: false, error: "خطای سرور" });
+  }
+});
+
+app.post("/api/public/otp/verify", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try{
+    if(!otpIpOk(req.ip || "?")) return res.status(429).json({ ok: false, error: "درخواست بیش از حد از این IP" });
+    const a = otpKeyAuth(req, false);
+    if(!a.ok) return res.status(a.code).json({ ok: false, error: a.error });
+    const gid = a.gid, st = a.st;
+    const b = req.body || {};
+    const phone = normPhone(b.phone);
+    const code = String(b.code || "").replace(/[^0-9]/g, "");
+    if(!phone) return res.status(400).json({ ok: false, error: "شماره نامعتبر است" });
+    if(!/^\d{6}$/.test(code)) return res.status(400).json({ ok: false, error: "کد باید ۶ رقم باشد" });
+    const k = gid + "|" + phone;
+    const rec = otpCodes.get(k);
+    if(!rec) return res.json({ ok: true, verified: false, error: "کدی برای این شماره صادر نشده یا منقضی شده است" });
+    if(Date.now() > rec.exp){ otpCodes.delete(k); return res.json({ ok: true, verified: false, error: "کد منقضی شده است" }); }
+    if(rec.tries >= OTP_MAX_TRIES){ otpCodes.delete(k); return res.json({ ok: true, verified: false, error: "تلاش زیاد — کد باطل شد" }); }
+    if(rec.hash !== otpHash(code)){
+      rec.tries++;
+      st.stats.failed = (st.stats.failed || 0) + 1; st.stats.lastAt = Date.now(); otpSave(gid);
+      const left = OTP_MAX_TRIES - rec.tries;
+      if(left <= 0){ otpCodes.delete(k); return res.json({ ok: true, verified: false, error: "تلاش زیاد — کد باطل شد" }); }
+      return res.json({ ok: true, verified: false, error: "کد نادرست است", triesLeft: left });
+    }
+    otpCodes.delete(k); /* یک‌بارمصرف */
+    st.stats.verified = (st.stats.verified || 0) + 1; st.stats.lastAt = Date.now(); otpSave(gid);
+    res.json({ ok: true, verified: true, phone });
+  }catch(e){
+    console.error("otp/verify:", e.message);
+    res.status(500).json({ ok: false, error: "خطای سرور" });
+  }
+});
+
 
 /* ---------- GROUPS / CONFIG ---------- */
 
