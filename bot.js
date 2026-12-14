@@ -304,7 +304,7 @@ const WA_PAIR_STEPS = [20000, 60000, 180000, 300000, 600000];
    ریشه‌ی «405 Connection Failure» و نیامدن QR این بود: روی بعضی سرورها
    fetchLatestWaWebVersion نسخه‌ی قدیمی و کش‌شده برمی‌گرداند (۲.۳۰۰۰.۱۰۴۳۸۵۷۷۶۰)
    و واتساپ لینک دستگاه جدید را با ۴۰۵ رد می‌کند. نسخه‌ی جدیدتر پذیرفته می‌شود. */
-const WA_VERSION_FLOOR = [2, 3000, 1058113756];
+const WA_VERSION_FLOOR = [2, 3000, 1058888057];
 function waVersionCmp(a, b){
   for(let i = 0; i < 3; i++){
     const x = Number((a && a[i]) || 0), y = Number((b && b[i]) || 0);
@@ -318,6 +318,25 @@ function waVersionFromEnv(){
   const parts = raw.split(".").map(n => parseInt(n, 10));
   if(parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return null;
   return parts;
+}
+/* v32.1: آخرین نسخه‌ی سالمِ واتساپ وب روی دیسک می‌ماند.
+   اگر یک بار fetchLatestWaWebVersion شکست بخورد، نسخه نباید به کفِ قدیمی سقوط کند؛
+   همان نسخه‌ی قدیمی است که لینک دستگاه را با 401/405 رد می‌کند. */
+const WA_VERSION_FILE = path.join(DATA_ROOT, "wa-version.json");
+function waVersionCached(){
+  try{
+    const j = JSON.parse(fs.readFileSync(WA_VERSION_FILE, "utf8"));
+    const v = j && j.version;
+    if(Array.isArray(v) && v.length === 3 && v.every(n => Number.isFinite(Number(n)))) return v.map(Number);
+  }catch(e){}
+  return null;
+}
+function waVersionRemember(v){
+  try{
+    if(!Array.isArray(v) || v.length !== 3) return;
+    fs.mkdirSync(DATA_ROOT, { recursive: true });
+    fs.writeFileSync(WA_VERSION_FILE, JSON.stringify({ version: v.map(Number), at: Date.now() }));
+  }catch(e){}
 }
 /* v28.13: نرمال‌سازی شماره — +، فاصله، خط تیره، ۰۰ و صفر اول (شماره محلی) */
 function normPhone(raw){
@@ -2715,8 +2734,11 @@ class UserBot {
         if(live && live.length === 3){ version = live; versionSrc = "live"; }
       }catch(e){
         versionSrc = "fetch-fail:" + String(e.message || "").slice(0, 40);
-        console.warn("⚠️ دریافت نسخه واتساپ ناموفق — از کف نسخه استفاده می‌شود");
+        const cached = waVersionCached();
+        if(cached){ version = cached; versionSrc += "→cache"; }
+        console.warn("⚠️ دریافت نسخه واتساپ ناموفق — از نسخه‌ی ذخیره‌شده استفاده می‌شود");
       }
+      if(version && versionSrc === "live") waVersionRemember(version);
       const envVersion = waVersionFromEnv();
       if(envVersion){ version = envVersion; versionSrc = "env"; }
       if(!version || waVersionCmp(version, WA_VERSION_FLOOR) < 0){
@@ -2795,6 +2817,19 @@ class UserBot {
         this.failCount = (this.failCount || 0) + 1;
         const nCode = Number(code);
 
+        const hasCreds = fs.existsSync(path.join(this.authDir, "creds.json"));
+
+        /* v32.1: 401 بدون creds یعنی واتساپ «لینک دستگاه جدید» را رد کرده، نه خروج واقعی.
+           قبلاً نشست پاک می‌شد و اتصال کلاً متوقف می‌ماند → کاربر در حالت «قطع» گیر می‌کرد
+           و هر تلاش، QR تازه و کلید تازه می‌ساخت، پس اسکن قبلی هم بی‌اعتبار می‌شد. */
+        if(loggedOut && !hasCreds){
+          this.pairBlockCount = (this.pairBlockCount || 0) + 1;
+          const wait = WA_PAIR_STEPS[Math.min(this.pairBlockCount - 1, WA_PAIR_STEPS.length - 1)] + Math.floor(Math.random() * 15000);
+          console.log("🚫 [" + this.gid.slice(0, 10) + "] واتساپ لینک دستگاه جدید را رد کرد (401) — تلاش بعدی " + Math.round(wait / 1000) + " ثانیه دیگر (نوبت " + this.pairBlockCount + "). دستگاه‌های قدیمیِ گوشی را بردار.");
+          setTimeout(() => this.connect().catch(() => {}), wait);
+          return;
+        }
+
         if(loggedOut){
           this.loggedOut = true;
           this.failCount = 0;
@@ -2805,7 +2840,6 @@ class UserBot {
 
         /* v29.2: حالت «اتصال دستگاه جدید» (بدون creds) — واتساپ لینک دستگاه تازه را رد می‌کند.
            تلاش پشت‌سرهم فقط بلاک را طولانی‌تر می‌کند، پس نیم‌ساعت صبر می‌کنیم. */
-        const hasCreds = fs.existsSync(path.join(this.authDir, "creds.json"));
         if(!hasCreds && WA_DEAD_CODES.includes(nCode)){
           /* v28.9: انتظار پله‌ای، نه ۳۰ دقیقه‌ی ثابت — کاربر نباید نیم‌ساعت بدون QR بماند */
           this.pairBlockCount = (this.pairBlockCount || 0) + 1;
@@ -4294,7 +4328,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "32.0", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "32.1", features: ["receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
