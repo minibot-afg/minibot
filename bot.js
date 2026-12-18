@@ -937,14 +937,34 @@ const WA_MEDIA_RES = [
   /^(تصویر|عکس|ویدیو|ویدئو|صدا|صوت|سند|فایل|استیکر|موقعیت|کارت مخاطب|رسانه)\s+حذف شد$/i
 ];
 const WA_FILE_RE = /^[\w\-. ()]{3,90}\.(jpe?g|png|webp|gif|pdf|heic)$/i;
-const WA_IMPORT_MAX_MSGS = 20;
-const WA_IMPORT_MAX_GAP_MS = 60 * 60 * 1000;
+const WA_IMPORT_MAX_MSGS = 30;
+const WA_IMPORT_MAX_GAP_MS = 2 * 60 * 60 * 1000;
 function waStrip(s){ return String(s || "").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim(); }
 function waIsMedia(text){
+  let s = waStrip(text).split("\n")[0].trim();
+  if(!s || s.length > 110) return false;
+  /* خروجی واتساپ رسانه را داخل <> می‌گذارد: <رسانه حذف شد> */
+  const inner = s.replace(/^<+/, "").replace(/>+$/, "").trim();
+  for(const re of WA_MEDIA_RES){
+    if(re.test(s) || re.test(inner)) return true;
+  }
+  if(/^(رسانه|تصویر|عکس|ویدیو|ویدئو|صدا|صوت|سند|فایل|استیکر|موقعیت|کارت مخاطب)( حذف شد)?$/.test(inner)) return true;
+  return WA_FILE_RE.test(inner);
+}
+
+/* مبلغ از متن پیام: «4500🆗» یا «۴٬۵۰۰» یا «4500» — حروف و منشن و شماره تلفن رد می‌شود */
+function waAmountOf(text){
   const s = waStrip(text).split("\n")[0].trim();
-  if(!s || s.length > 90) return false;
-  for(const re of WA_MEDIA_RES) if(re.test(s)) return true;
-  return WA_FILE_RE.test(s);
+  if(!s || s.length > 40) return 0;
+  if(/[A-Za-z\u0600-\u06FF]/.test(s)) return 0;      /* حرف دارد → مبلغ نیست */
+  if(s.indexOf("@") === 0) return 0;                   /* منشن */
+  const digits = s.replace(/[^0-9]/g, "");
+  if(!digits || digits.length > 9) return 0;           /* شماره تلفن/حساب */
+  const amount = parseTallyAmount(s.replace(/[^0-9.,\u066C\u060C]/g, ""));
+  if(!amount) return 0;
+  const n = Number(amount);
+  if(!isFinite(n) || n <= 0 || n > 1e9) return 0;
+  return n;
 }
 function waParseStamp(dateStr, timeStr){
   try{
@@ -956,8 +976,12 @@ function waParseStamp(dateStr, timeStr){
     if(y < 100) y += 2000;
     if(mo > 12 && d <= 12){ const t2 = mo; mo = d; d = t2; }
     if(mo < 1 || mo > 12 || d < 1 || d > 31) return null;
-    const tm = String(timeStr || "").toLowerCase().replace(/\./g, " ").trim();
-    const isPm = /p/.test(tm) ? true : (/a/.test(tm) ? false : null);
+    let tm = String(timeStr || "").toLowerCase().replace(/\./g, " ").trim();
+    /* ظهر/عصر/شب = بعدازظهر ، صبح/قبل‌ازظهر = قبل‌ازظهر */
+    let isPm = null;
+    if(/ظهر|عصر|شب/.test(tm)){ isPm = true; tm = tm.replace(/بعد\s*از\s*ظهر|ظهر|عصر|شب/g, ""); }
+    else if(/صبح/.test(tm)){ isPm = false; tm = tm.replace(/قبل\s*از\s*ظهر|صبح/g, ""); }
+    if(isPm === null) isPm = /p/.test(tm) ? true : (/a/.test(tm) ? false : null);
     const nums = tm.replace(/[^\d:]/g, "").split(":").map(x => parseInt(x, 10));
     let hh = isFinite(nums[0]) ? nums[0] : 0, mi = isFinite(nums[1]) ? nums[1] : 0, ss = isFinite(nums[2]) ? nums[2] : 0;
     if(isPm === true && hh < 12) hh += 12;
@@ -971,9 +995,11 @@ function waSplitExport(raw){
   const text = toEnglishDigits(String(raw || "")).replace(/\r\n?/g, "\n");
   const out = [];
   let cur = null;
-  const RE_IOS = /^\[([0-9]{1,4}[\/.\-][0-9]{1,2}[\/.\-][0-9]{1,4}),?\s+([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\s*(?:[APap]\.?\s?[Mm]\.?)?)\]\s*([\s\S]*)$/;
-  const RE_AND = /^([0-9]{1,4}[\/.\-][0-9]{1,2}[\/.\-][0-9]{1,4}),?\s+([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\s*(?:[APap]\.?\s?[Mm]\.?)?)\s+[-\u2013]\s*([\s\S]*)$/;
-  for(const line of text.split("\n")){
+  const MER = "(?:[APap]\\.?\\s?[Mm]\\.?|صبح|ظهر|عصر|شب|بعدازظهر|قبلازظهر|بعد از ظهر|قبل از ظهر)?";
+  const RE_IOS = new RegExp("^\\[([0-9]{1,4}[/.\\-][0-9]{1,2}[/.\\-][0-9]{1,4})[،,]?\\s+([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)\\s*" + MER + "\\]\\s*([\\s\\S]*)$");
+  const RE_AND = new RegExp("^([0-9]{1,4}[/.\\-][0-9]{1,2}[/.\\-][0-9]{1,4})[،,]?\\s*([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)\\s*" + MER + "\\s*[-\u2013]\\s*([\\s\\S]*)$");
+  for(const rawLine of text.split("\n")){
+    const line = waStrip(rawLine);
     const m = RE_IOS.exec(line) || RE_AND.exec(line);
     if(m){
       const st = waParseStamp(m[1], m[2]);
@@ -1001,17 +1027,13 @@ function waImportEntries(raw){
       continue;
     }
     const flat = body.replace(/\n+/g, " ").trim();
-    if(!flat || flat.length > 24) continue;
-    /* فقط عدد خالص — جداکننده‌های فارسی/عربی/ترکی هم قبول */
-    if(!/^[0-9][0-9\s.,\u066C\u060C]*$/.test(flat)) continue;
-    if(/^0[0-9]{5,}$/.test(flat.replace(/[\s.,\u066C\u060C]/g, ""))) continue; /* شماره تلفن */
-    const amount = parseTallyAmount(flat);
-    if(!amount || amount > 1e9) continue;
+    const amount = waAmountOf(flat);
+    if(!amount) continue;
+    /* قدیمی‌ترین فیش باز در بازه‌ی مجاز — چون جواب‌ها به ترتیب می‌آیند */
     while(open.length){
-      const cand = open[open.length - 1];
-      /* فاصله‌ی مجاز: حداکثر ۲۰ پیام و ۶۰ دقیقه — تا عددهای پراکنده فیش نسازند */
-      if(i - cand.idx > WA_IMPORT_MAX_MSGS || Math.abs(m.ts - cand.ts) > WA_IMPORT_MAX_GAP_MS){ open.pop(); continue; }
-      open.pop();
+      const cand = open[0];
+      if(i - cand.idx > WA_IMPORT_MAX_MSGS || Math.abs(m.ts - cand.ts) > WA_IMPORT_MAX_GAP_MS){ open.shift(); continue; }
+      open.shift();
       entries.push({ ts: cand.ts, day: cand.day, amount, author: cand.author, text: flat.slice(0, 40) });
       break;
     }
