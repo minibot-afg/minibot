@@ -884,6 +884,22 @@ function verifyDuplicateDecision(info, info2, record, layer){
    MESSAGE HELPERS
    ================================================== */
 
+/* v33: 🆗️ با یا بدون Variation Selector */
+const TALLY_OK_EMOJIS = ["\u{1F197}", "\u{1F44C}"];
+function isOkEmoji(text){
+  const s = String(text || "").replace(/[\uFE0F\u200D]/g, "").trim();
+  return TALLY_OK_EMOJIS.includes(s);
+}
+/* v33: مبلغ فقط از متن ریپلای — «4000🆗️»، «۴٬۰۰۰»، «4,000» همه یکی */
+function parseTallyAmount(text){
+  const raw = toEnglishDigits(String(text || ""));
+  if(!/\d/.test(raw)) return 0;
+  const num = parseAmountSmart(raw);
+  const n = parseFloat(num || "0");
+  if(!isFinite(n) || n <= 0) return 0;
+  return Math.round(n * 100) / 100;
+}
+
 function getMessageType(msg){
   const m = msg.message;
   if(!m) return "unknown";
@@ -1774,6 +1790,7 @@ async function backupUser(gid, reason, force){
     if(fs.existsSync(u.confirmFile)) files.push([remote("confirm.json"), u.confirmFile]);
     if(fs.existsSync(u.planReqFile)) files.push([remote("plan-req.json"), u.planReqFile]);
     if(fs.existsSync(u.otpFile)) files.push([remote("otp.json"), u.otpFile]); /* v32 */
+    if(fs.existsSync(u.tallyFile)) files.push([remote("tally.json"), u.tallyFile]); /* v33 */
     if(fs.existsSync(u.authDir)){
       fs.readdirSync(u.authDir).forEach(f => {
         const p = path.join(u.authDir, f);
@@ -1832,6 +1849,25 @@ function backupSoon(gid, reason){
     if(t.unref) t.unref();
     _backupSoonTimers.set(gid, t);
   }catch(e){ console.error("backupSoon:", e.message); }
+}
+
+/* v33: بکاپ فوری واقعی — بدون تأخیر و بدون سقف ۹۰ ثانیه‌ای. درخواست‌ها برای هر
+   کاربر پشت سر هم صف می‌شوند تا دو کامیت همزمان روی هم نیفتد. */
+const _backupNowQueue = new Map();
+function backupNow(gid, reason){
+  try{
+    if(!cloudEnabled() || !gid || !users.has(gid)) return;
+    const prev = _backupNowQueue.get(gid) || Promise.resolve();
+    const next = prev.then(async () => {
+      for(let i = 0; i < 3; i++){
+        const r = await backupUser(gid, reason || "فوری", true);
+        if(r && r.ok) return r;
+        await new Promise(res => setTimeout(res, 4000));
+      }
+      return null;
+    }).catch(e => console.error("backupNow:", e.message));
+    _backupNowQueue.set(gid, next);
+  }catch(e){ console.error("backupNow:", e.message); }
 }
 
 function saveUserIndex(){
@@ -2465,6 +2501,7 @@ class UserBot {
     this.confirmFile = path.join(this.dir, "confirm.json");
     this.planReqFile = path.join(this.dir, "plan-req.json");
     this.otpFile = path.join(this.dir, "otp.json"); /* v32: کلیدهای OTP API */
+    this.tallyFile = path.join(this.dir, "tally.json"); /* v33: حساب فیش گروه‌ها */
 
     this.meta = {
       gid,
@@ -2493,6 +2530,9 @@ class UserBot {
       contacts: {},
       queue: {}
     };
+    /* v33: حساب فیش گروه‌ها — فقط گروه‌های انتخاب‌شده، هر گروه جدا شمرده می‌شود */
+    this.tallyCfg = { groups: [] }; /* [{jid, name}] */
+    this.tally = { pending: {}, counted: {}, days: {}, last: {} };
 
     this.sock = null;
     this.botJid = null;
@@ -2530,6 +2570,7 @@ class UserBot {
     this.loadConfig();
     this.loadReceipts();
     this.loadConfirm();
+    this.loadTally();
     /* v30: زمان‌سنج نگهداری — پاک‌سازی هنگام بارگذاری */
     try{ if(((this.runtimeConfig || {}).retentionDays || 0) > 0) this.purgeOldReceipts(); }catch(e){}
   }
@@ -2716,6 +2757,155 @@ class UserBot {
     if(keys.length > 200){
       for(let i = 0; i < keys.length - 200; i++) delete this.confirmCfg.queue[keys[i]];
     }
+  }
+
+  /* ---------- v33: حساب فیش گروه‌ها ----------
+     هر فیشی که در گروه انتخاب‌شده می‌آید، وقتی هم 🆗️ بگیرد و هم ریپلای عددی،
+     یک بار شمرده می‌شود. اولی حساب است و تکرارها نادیده. هر گروه جدا جمع می‌خورد. */
+  loadTally(){
+    try{
+      if(!fs.existsSync(this.tallyFile)) return;
+      const raw = JSON.parse(fs.readFileSync(this.tallyFile, "utf8")) || {};
+      const cfg = raw.cfg || {};
+      this.tallyCfg = { groups: Array.isArray(cfg.groups) ? cfg.groups : [] };
+      const t = raw.tally || {};
+      this.tally = {
+        pending: (t.pending && typeof t.pending === "object") ? t.pending : {},
+        counted: (t.counted && typeof t.counted === "object") ? t.counted : {},
+        days: (t.days && typeof t.days === "object") ? t.days : {},
+        last: (t.last && typeof t.last === "object") ? t.last : {}
+      };
+    }catch(e){ console.error("loadTally:", e.message); }
+  }
+
+  saveTally(immediate){
+    try{
+      fs.mkdirSync(this.dir, { recursive: true });
+      fs.writeFileSync(this.tallyFile, JSON.stringify({ cfg: this.tallyCfg, tally: this.tally }, null, 2));
+    }catch(e){ console.error("saveTally:", e.message); }
+    /* هر شمارش فوراً بکاپ می‌شود — نه چرخه‌ی ساعتی */
+    if(immediate !== false) backupNow(this.gid, "شمارش فیش");
+  }
+
+  tallyGroup(jid){
+    return (this.tallyCfg.groups || []).find(g => g.jid === jid) || null;
+  }
+
+  /* فیش تازه در گروه — نامزد شمارش (فقط رسانه) */
+  tallyNoteMedia(jid, msg){
+    try{
+      const id = msg.key && msg.key.id;
+      if(!id || !this.tallyGroup(jid)) return false;
+      if(this.tally.counted[id]) return false;
+      const cur = this.tally.pending[id] || {};
+      this.tally.pending[id] = Object.assign(cur, {
+        g: jid, ts: cur.ts || Date.now(),
+        from: msg.key.participant || jid,
+        type: getMessageType(msg)
+      });
+      this.trimTallyPending();
+      this.saveTally(true); /* هر فیش فوراً بکاپ */
+      return true;
+    }catch(e){ return false; }
+  }
+
+  /* 🆗️ روی همان فیش */
+  tallyNoteReaction(jid, msg){
+    try{
+      const rMsg = (msg.message || {}).reactionMessage;
+      if(!rMsg || !isOkEmoji(rMsg.text)) return false;
+      const id = rMsg.key && rMsg.key.id;
+      if(!id || !this.tallyGroup(jid) || this.tally.counted[id]) return false;
+      const p = this.tally.pending[id];
+      if(!p || p.g !== jid) return false; /* فقط فیشی که در همین گروه دیده شده */
+      p.ok = { by: msg.key.participant || jid, at: Date.now() };
+      this.tally.pending[id] = p;
+      return this.tallyTryCount(jid, id);
+    }catch(e){ return false; }
+  }
+
+  /* ریپلای عددی روی همان فیش — مبلغ فقط از همین‌جا خوانده می‌شود */
+  tallyNoteReply(jid, quotedId, text, byJid){
+    try{
+      if(!quotedId || !this.tallyGroup(jid) || this.tally.counted[quotedId]) return false;
+      const amount = parseTallyAmount(text);
+      if(!amount) return false;
+      const p = this.tally.pending[quotedId];
+      if(!p || p.g !== jid) return false;
+      p.reply = { text: String(text || "").slice(0, 120), amount, by: byJid || "", at: Date.now() };
+      this.tally.pending[quotedId] = p;
+      return this.tallyTryCount(jid, quotedId);
+    }catch(e){ return false; }
+  }
+
+  tallyTryCount(jid, id){
+    try{
+      const p = this.tally.pending[id];
+      if(!p || !p.ok || !p.reply) return false; /* باید هم 🆗️ و هم ریپلای باشد */
+      if(this.tally.counted[id]) return false;
+      const amount = p.reply.amount;
+      const ts = p.ts || Date.now();
+      const day = new Date(ts).toISOString().slice(0, 10);
+      this.tally.counted[id] = {
+        g: jid, amount, ts, day,
+        by: p.reply.by || p.ok.by || "", from: p.from || "",
+        text: p.reply.text || ""
+      };
+      delete this.tally.pending[id];
+      if(!this.tally.days[jid]) this.tally.days[jid] = {};
+      const d = this.tally.days[jid][day] || { count: 0, total: 0 };
+      d.count += 1;
+      d.total = Math.round((d.total + amount) * 100) / 100;
+      this.tally.days[jid][day] = d;
+      if(!this.tally.last) this.tally.last = {};
+      this.tally.last[jid] = { ts, amount };
+      this.trimTallyCounted();
+      this.saveTally(true); /* فوری بکاپ */
+      this.broadcast({ type: "tally", tally: this.getTallyForPanel() });
+      console.log("🧮 شمارش: گروه " + (this.groupNameOf(jid) || jid) + " +" + amount + " → " + d.count + " فیش / " + d.total);
+      return true;
+    }catch(e){ console.error("tallyTryCount:", e.message); return false; }
+  }
+
+  trimTallyPending(){
+    const keys = Object.keys(this.tally.pending || {});
+    if(keys.length <= 800) return;
+    keys.sort((a, b) => (this.tally.pending[a].ts || 0) - (this.tally.pending[b].ts || 0));
+    for(let i = 0; i < keys.length - 800; i++) delete this.tally.pending[keys[i]];
+  }
+
+  /* فقط ریزفیش‌های آخر نگه داشته می‌شود؛ جمع‌ها در days می‌مانند و از بین نمی‌روند */
+  trimTallyCounted(){
+    const keys = Object.keys(this.tally.counted || {});
+    if(keys.length <= 5000) return;
+    keys.sort((a, b) => (this.tally.counted[a].ts || 0) - (this.tally.counted[b].ts || 0));
+    for(let i = 0; i < keys.length - 5000; i++) delete this.tally.counted[keys[i]];
+  }
+
+  getTallyForPanel(){
+    const today = new Date().toISOString().slice(0, 10);
+    const out = { groups: [], totals: { count: 0, total: 0 }, today: { count: 0, total: 0 }, todayKey: today };
+    for(const g of (this.tallyCfg.groups || [])){
+      const days = (this.tally.days || {})[g.jid] || {};
+      let count = 0, total = 0;
+      for(const k of Object.keys(days)){
+        count += days[k].count || 0;
+        total += days[k].total || 0;
+      }
+      const t = days[today] || { count: 0, total: 0 };
+      const last = (this.tally.last || {})[g.jid] || null;
+      out.groups.push({
+        jid: g.jid, name: g.name || this.groupNameOf(g.jid) || g.jid,
+        count, total: Math.round(total * 100) / 100,
+        todayCount: t.count || 0, todayTotal: Math.round((t.total || 0) * 100) / 100,
+        lastAt: last ? last.ts : null, lastAmount: last ? last.amount : null
+      });
+      out.totals.count += count; out.totals.total += total;
+      out.today.count += t.count || 0; out.today.total += t.total || 0;
+    }
+    out.totals.total = Math.round(out.totals.total * 100) / 100;
+    out.today.total = Math.round(out.today.total * 100) / 100;
+    return out;
   }
 
   confirmPublic(){
@@ -3083,6 +3273,34 @@ class UserBot {
           }
 
           /* از اینجا به بعد فقط پیام‌های جدید (notify) */
+          /* v33: حساب فیش گروه‌ها — مستقل از بقیه‌ی قابلیت‌ها، فقط گروه‌های انتخاب‌شده */
+          if(rJid.endsWith("@g.us") && !msg.key.fromMe && this.tallyGroup(rJid)){
+            try{
+              const tReact = (msg.message || {}).reactionMessage;
+              const tCtx = (msg.message || {}).extendedTextMessage?.contextInfo
+                || (msg.message || {}).imageMessage?.contextInfo
+                || (msg.message || {}).videoMessage?.contextInfo
+                || (msg.message || {}).documentMessage?.contextInfo
+                || (msg.message || {}).audioMessage?.contextInfo;
+              const tQuoted = tCtx?.stanzaId;
+              const tText = String(
+                (msg.message || {}).conversation
+                || (msg.message || {}).extendedTextMessage?.text
+                || (msg.message || {}).imageMessage?.caption
+                || (msg.message || {}).documentMessage?.caption
+                || ""
+              ).trim();
+              if(tReact){
+                this.tallyNoteReaction(rJid, msg);
+              }else if(tQuoted && tText){
+                this.tallyNoteReply(rJid, tQuoted, tText, msg.key.participant || rJid);
+              }else if(type === "notify"){
+                const tType = getMessageType(msg);
+                if(tType === "image" || tType === "pdf" || tType === "document") this.tallyNoteMedia(rJid, msg);
+              }
+            }catch(e){ console.error("tally hook:", e.message); }
+          }
+
           if(type !== "notify") continue;
 
           /* v10.2: کنترل پلن — پلن منقضی → ربات کاملاً غیرفعال */
@@ -3370,6 +3588,7 @@ class UserBot {
     this.receipts.list.push(record);
     if(fileHash){ try{ this.receiptHashes.set(fileHash, record); }catch(e){} }
     this.saveReceipts(record);
+    backupNow(this.gid, "فیش جدید"); /* v33: هر فیش فوراً بکاپ می‌شود */
     this.broadcast({ type: "receipts", receipts: this.getReceiptsForPanel() });
     console.log("✅ فیش جدید ذخیره شد:", id);
     ev.status = "saved"; ev.id = id; ev.tracking = info.trackingNo || "";
@@ -4091,6 +4310,34 @@ app.get("/api/admin/check", (req, res) => res.json({ ok: true }));
 app.get("/api/admin/receipt-health", (req, res) => {
   res.set("Cache-Control", "no-store");
   res.json(Object.assign({ ok: true }, receiptHealth.api()));
+});
+
+/* v33: آمار شمارش فیش گروه‌ها + فهرست گروه‌ها برای انتخاب */
+app.get("/api/admin/tally", (req, res) => {
+  const gid = String(req.query.gid || "");
+  const u = users.get(gid);
+  if(!u) return res.status(404).json({ ok: false, error: "کاربر پیدا نشد" });
+  res.set("Cache-Control", "no-store");
+  res.json({
+    ok: true,
+    data: u.getTallyForPanel(),
+    groups: (u.groupsCache || []).map(g => ({ jid: g.jid, name: g.name, participants: g.participants || 0 })),
+    selected: (u.tallyCfg.groups || []).map(g => g.jid)
+  });
+});
+
+app.post("/api/admin/tally-group", (req, res) => {
+  const gid = String((req.body && req.body.gid) || "");
+  const jid = String((req.body && req.body.jid) || "");
+  const u = users.get(gid);
+  if(!u) return res.status(404).json({ ok: false, error: "کاربر پیدا نشد" });
+  if(!jid.endsWith("@g.us")) return res.status(400).json({ ok: false, error: "گروه نامعتبر" });
+  if(!Array.isArray(u.tallyCfg.groups)) u.tallyCfg.groups = [];
+  const idx = u.tallyCfg.groups.findIndex(g => g.jid === jid);
+  if(idx >= 0) u.tallyCfg.groups.splice(idx, 1);
+  else u.tallyCfg.groups.push({ jid, name: String((req.body && req.body.name) || u.groupNameOf(jid) || "") });
+  u.saveTally(true);
+  res.json({ ok: true, selected: idx < 0, count: u.tallyCfg.groups.length, data: u.getTallyForPanel() });
 });
 app.get("/api/admin/users", (req, res) => {
   const list = [];
@@ -4863,6 +5110,12 @@ app.get("/api/keys", async (req, res) => {
 });
 
 app.get("/api/receipts", (req, res) => res.json({ receipts: req.user.getReceiptsForPanel() }));
+
+/* v33: آمار شمارش فیش گروه‌ها برای پنل کاربر */
+app.get("/api/tally", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({ ok: true, data: req.user.getTallyForPanel() });
+});
 
 /* v22: ثبت دستی فیش — فایل از گوشی کاربر مستقیم به ربات
    همین مسیر تشخیص تکراری واتساپ را طی می‌کند تا اگر بعداً همان فیش در گروه آمد، تکراری اعلام شود */
