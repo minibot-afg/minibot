@@ -4749,7 +4749,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.1", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.2", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -5111,10 +5111,41 @@ app.get("/api/keys", async (req, res) => {
 
 app.get("/api/receipts", (req, res) => res.json({ receipts: req.user.getReceiptsForPanel() }));
 
-/* v33: آمار شمارش فیش گروه‌ها برای پنل کاربر */
+/* v33.2: حساب فیش و پول در پنل کاربر — آمار + فهرست گروه‌های قابل انتخاب */
+function tallyAvailable(u){
+  const sel = new Set((u.tallyCfg.groups || []).map(g => g.jid));
+  const out = [], seen = new Set();
+  for(const g of (u.groupsCache || [])){
+    if(!g || !g.jid || seen.has(g.jid)) continue;
+    seen.add(g.jid);
+    out.push({ jid: g.jid, name: g.name || u.groupNameOf(g.jid) || g.jid, selected: sel.has(g.jid) });
+  }
+  /* گروهی که قبلاً انتخاب شده ولی در کش نیست، از فهرست بیرون نیفتد */
+  for(const g of (u.tallyCfg.groups || [])){
+    if(!g || !g.jid || seen.has(g.jid)) continue;
+    seen.add(g.jid);
+    out.push({ jid: g.jid, name: g.name || u.groupNameOf(g.jid) || g.jid, selected: true });
+  }
+  return out;
+}
+
 app.get("/api/tally", (req, res) => {
   res.set("Cache-Control", "no-store");
-  res.json({ ok: true, data: req.user.getTallyForPanel() });
+  const u = req.user;
+  res.json({ ok: true, data: u.getTallyForPanel(), available: tallyAvailable(u) });
+});
+
+/* کاربر خودش گروه‌های شمارش را انتخاب می‌کند (همان کاری که ادمین می‌کرد) */
+app.post("/api/tally-group", (req, res) => {
+  const u = req.user;
+  const jid = String((req.body && req.body.jid) || "");
+  if(!jid.endsWith("@g.us")) return res.status(400).json({ ok: false, error: "گروه نامعتبر" });
+  if(!Array.isArray(u.tallyCfg.groups)) u.tallyCfg.groups = [];
+  const idx = u.tallyCfg.groups.findIndex(g => g.jid === jid);
+  if(idx >= 0) u.tallyCfg.groups.splice(idx, 1);
+  else u.tallyCfg.groups.push({ jid, name: String((req.body && req.body.name) || u.groupNameOf(jid) || "") });
+  u.saveTally(true);
+  res.json({ ok: true, toggled: idx < 0, count: u.tallyCfg.groups.length, data: u.getTallyForPanel(), available: tallyAvailable(u) });
 });
 
 /* v22: ثبت دستی فیش — فایل از گوشی کاربر مستقیم به ربات
