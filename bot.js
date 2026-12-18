@@ -885,7 +885,7 @@ function verifyDuplicateDecision(info, info2, record, layer){
    ================================================== */
 
 /* v33: 🆗️ با یا بدون Variation Selector */
-const TALLY_OK_EMOJIS = ["\u{1F197}", "\u{1F44C}"];
+const TALLY_OK_EMOJIS = ["\u{1F197}"]; /* فقط 🆗 */
 function isOkEmoji(text){
   const s = String(text || "").replace(/[\uFE0F\u200D]/g, "").trim();
   return TALLY_OK_EMOJIS.includes(s);
@@ -4749,7 +4749,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.0", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.1", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
