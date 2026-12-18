@@ -267,6 +267,27 @@ const receiptHealth = {
 };
 
 const QUEUE_DELAY_MS = 500;
+/* v33.3: ورود تاریخچه از فایل صادر شده واتساپ (خروجی چت، بدون رسانه) */
+app.post("/api/tally-import", express.text({ type: ["text/plain", "application/octet-stream"], limit: "30mb" }), (req, res) => {
+  const u = req.user;
+  const jid = String((req.query && req.query.jid) || "");
+  const text = typeof req.body === "string" ? req.body : "";
+  if(!jid.endsWith("@g.us")) return res.status(400).json({ ok: false, error: "گروه نامعتبر" });
+  if(text.length < 20) return res.status(400).json({ ok: false, error: "فایل خالی است — فایل txt گروه را انتخاب کن" });
+  const r = u.importTallyText(jid, text);
+  const payload = { ok: !!r.ok, added: r.added, total: r.total, duplicates: r.duplicates, batch: r.batch, error: r.error || "", data: u.getTallyForPanel(), available: tallyAvailable(u) };
+  res.status(r.ok ? 200 : 400).json(payload);
+});
+
+app.post("/api/tally-import-undo", (req, res) => {
+  const u = req.user;
+  const jid = String((req.body && req.body.jid) || "");
+  const batch = String((req.body && req.body.batch) || "");
+  if(!jid.endsWith("@g.us") || !batch) return res.status(400).json({ ok: false, error: "درخواست نامعتبر" });
+  const r = u.undoTallyImport(jid, batch);
+  res.status(r.ok ? 200 : 400).json(r);
+});
+
 /* v22: ثبت دستی فیش از پنل — سقف هم‌زمانی سراسری تا رم مثل مسیر واتساپ نترکد */
 let manualActive = 0;
 const MANUAL_MAX_CONCURRENT = 2;
@@ -898,6 +919,104 @@ function parseTallyAmount(text){
   const n = parseFloat(num || "0");
   if(!isFinite(n) || n <= 0) return 0;
   return Math.round(n * 100) / 100;
+}
+
+/* ---------- v33.3: ورود تاریخچه از «فایل صادر شده» واتساپ ----------
+   کاربر فایل txt گروه را (خروجی بدون رسانه) در پنل می‌گذارد. قاعده‌ی شمارش
+   در فایل: هر فیش (رسانه) که بعد از آن یک پیام «فقط عدد» آمده باشد، یک بار
+   شمرده می‌شود. ری‌اکشن‌ها در خروجی واتساپ نیستند، پس 🆗 در فایل لازم نیست. */
+const WA_MEDIA_RES = [
+  /<attached:\s*[^>]*>/i,
+  /<ekli:\s*[^>]*>/i,
+  /<adjunto:\s*[^>]*>/i,
+  /<angefügt:\s*[^>]*>/i,
+  /<pi[eè]ce jointe\s*:[^>]*>/i,
+  /<media omitted>/i,
+  /^(image|photo|picture|video|audio|document|sticker|gif|contact card|location)\s+omitted$/i,
+  /^(g[oö]r[uü]nt[uü]|video|ses|belge|[cç][ıi]kartma|konum|ki[şs]i kart[ıi]|medya)\s+dahil edilmedi$/i,
+  /^(تصویر|عکس|ویدیو|ویدئو|صدا|صوت|سند|فایل|استیکر|موقعیت|کارت مخاطب|رسانه)\s+حذف شد$/i
+];
+const WA_FILE_RE = /^[\w\-. ()]{3,90}\.(jpe?g|png|webp|gif|pdf|heic)$/i;
+const WA_IMPORT_MAX_MSGS = 20;
+const WA_IMPORT_MAX_GAP_MS = 60 * 60 * 1000;
+function waStrip(s){ return String(s || "").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim(); }
+function waIsMedia(text){
+  const s = waStrip(text).split("\n")[0].trim();
+  if(!s || s.length > 90) return false;
+  for(const re of WA_MEDIA_RES) if(re.test(s)) return true;
+  return WA_FILE_RE.test(s);
+}
+function waParseStamp(dateStr, timeStr){
+  try{
+    const dp = String(dateStr || "").split(/[\/.\-]/).map(x => parseInt(x, 10));
+    if(dp.length !== 3 || dp.some(n => !isFinite(n))) return null;
+    let y, mo, d;
+    if(dp[0] > 31){ y = dp[0]; mo = dp[1]; d = dp[2]; }
+    else { d = dp[0]; mo = dp[1]; y = dp[2]; }
+    if(y < 100) y += 2000;
+    if(mo > 12 && d <= 12){ const t2 = mo; mo = d; d = t2; }
+    if(mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    const tm = String(timeStr || "").toLowerCase().replace(/\./g, " ").trim();
+    const isPm = /p/.test(tm) ? true : (/a/.test(tm) ? false : null);
+    const nums = tm.replace(/[^\d:]/g, "").split(":").map(x => parseInt(x, 10));
+    let hh = isFinite(nums[0]) ? nums[0] : 0, mi = isFinite(nums[1]) ? nums[1] : 0, ss = isFinite(nums[2]) ? nums[2] : 0;
+    if(isPm === true && hh < 12) hh += 12;
+    if(isPm === false && hh === 12) hh = 0;
+    if(hh > 23 || mi > 59 || ss > 59) return null;
+    const p2 = n => String(n).padStart(2, "0");
+    return { ts: Date.UTC(y, mo - 1, d, hh, mi, ss), day: y + "-" + p2(mo) + "-" + p2(d) };
+  }catch(e){ return null; }
+}
+function waSplitExport(raw){
+  const text = toEnglishDigits(String(raw || "")).replace(/\r\n?/g, "\n");
+  const out = [];
+  let cur = null;
+  const RE_IOS = /^\[([0-9]{1,4}[\/.\-][0-9]{1,2}[\/.\-][0-9]{1,4}),?\s+([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\s*(?:[APap]\.?\s?[Mm]\.?)?)\]\s*([\s\S]*)$/;
+  const RE_AND = /^([0-9]{1,4}[\/.\-][0-9]{1,2}[\/.\-][0-9]{1,4}),?\s+([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\s*(?:[APap]\.?\s?[Mm]\.?)?)\s+[-\u2013]\s*([\s\S]*)$/;
+  for(const line of text.split("\n")){
+    const m = RE_IOS.exec(line) || RE_AND.exec(line);
+    if(m){
+      const st = waParseStamp(m[1], m[2]);
+      const rest = waStrip(m[3]);
+      const am = /^([^:]{1,80}):\s*([\s\S]*)$/.exec(rest);
+      cur = st ? { ts: st.ts, day: st.day, author: am ? am[1].replace(/^~/, "").trim() : "", text: am ? am[2] : rest } : null;
+      if(cur) out.push(cur);
+      continue;
+    }
+    if(cur) cur.text += (cur.text ? "\n" : "") + waStrip(line);
+  }
+  return out;
+}
+function waImportEntries(raw){
+  const msgs = waSplitExport(raw);
+  const entries = [];
+  let open = []; /* فیش‌هایی که هنوز مبلغ نگرفته‌اند */
+  for(let i = 0; i < msgs.length; i++){
+    const m = msgs[i];
+    if(!m.author) continue; /* پیام سیستمی */
+    const body = waStrip(m.text);
+    if(waIsMedia(body)){
+      open.push({ ts: m.ts, day: m.day, author: m.author, idx: i });
+      if(open.length > 60) open.shift();
+      continue;
+    }
+    const flat = body.replace(/\n+/g, " ").trim();
+    if(!flat || flat.length > 24) continue;
+    /* فقط عدد خالص — جداکننده‌های فارسی/عربی/ترکی هم قبول */
+    if(!/^[0-9][0-9\s.,\u066C\u060C]*$/.test(flat)) continue;
+    if(/^0[0-9]{5,}$/.test(flat.replace(/[\s.,\u066C\u060C]/g, ""))) continue; /* شماره تلفن */
+    const amount = parseTallyAmount(flat);
+    if(!amount || amount > 1e9) continue;
+    while(open.length){
+      const cand = open[open.length - 1];
+      /* فاصله‌ی مجاز: حداکثر ۲۰ پیام و ۶۰ دقیقه — تا عددهای پراکنده فیش نسازند */
+      if(i - cand.idx > WA_IMPORT_MAX_MSGS || Math.abs(m.ts - cand.ts) > WA_IMPORT_MAX_GAP_MS){ open.pop(); continue; }
+      open.pop();
+      entries.push({ ts: cand.ts, day: cand.day, amount, author: cand.author, text: flat.slice(0, 40) });
+      break;
+    }
+  }
+  return entries;
 }
 
 function getMessageType(msg){
@@ -2532,7 +2651,7 @@ class UserBot {
     };
     /* v33: حساب فیش گروه‌ها — فقط گروه‌های انتخاب‌شده، هر گروه جدا شمرده می‌شود */
     this.tallyCfg = { groups: [] }; /* [{jid, name}] */
-    this.tally = { pending: {}, counted: {}, days: {}, last: {} };
+    this.tally = { pending: {}, counted: {}, days: {}, last: {}, imports: {} };
 
     this.sock = null;
     this.botJid = null;
@@ -2773,7 +2892,8 @@ class UserBot {
         pending: (t.pending && typeof t.pending === "object") ? t.pending : {},
         counted: (t.counted && typeof t.counted === "object") ? t.counted : {},
         days: (t.days && typeof t.days === "object") ? t.days : {},
-        last: (t.last && typeof t.last === "object") ? t.last : {}
+        last: (t.last && typeof t.last === "object") ? t.last : {},
+        imports: (t.imports && typeof t.imports === "object") ? t.imports : {}
       };
     }catch(e){ console.error("loadTally:", e.message); }
   }
@@ -2882,6 +3002,95 @@ class UserBot {
     for(let i = 0; i < keys.length - 5000; i++) delete this.tally.counted[keys[i]];
   }
 
+  /* v33.3: ورود تاریخچه از فایل صادر شده واتساپ — از اول حساب می‌کند */
+  importTallyText(jid, rawText){
+    const out = { ok: false, added: 0, total: 0, duplicates: 0, scanned: 0, batch: "", error: "" };
+    try{
+      if(!this.tally.imports) this.tally.imports = {};
+      /* گروه اگر انتخاب نشده بود، با ورود فایل انتخاب شود */
+      if(!this.tallyGroup(jid)){
+        if(!Array.isArray(this.tallyCfg.groups)) this.tallyCfg.groups = [];
+        this.tallyCfg.groups.push({ jid, name: this.groupNameOf(jid) || "" });
+      }
+      const entries = waImportEntries(rawText);
+      out.scanned = entries.length;
+      if(!entries.length){ out.error = "در این فایل فیش و مبلغی پیدا نشد"; return out; }
+      const batch = "imp" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      const counted = this.tally.counted || (this.tally.counted = {});
+      const live = Object.values(counted);
+      const days = this.tally.days[jid] || (this.tally.days[jid] = {});
+      const delta = {};
+      for(const e of entries){
+        const id = "imp:" + crypto.createHash("md5").update(jid + "|" + e.ts + "|" + e.amount + "|" + e.author).digest("hex").slice(0, 18);
+        if(counted[id]){ out.duplicates++; continue; }
+        /* همان فیش اگر در حالت زنده شمرده شده، دوباره شمرده نشود */
+        const near = live.some(c => c && c.g === jid && Math.abs((c.ts || 0) - e.ts) < 120000 && Math.abs((c.amount || 0) - e.amount) < 0.01);
+        if(near){ out.duplicates++; continue; }
+        counted[id] = { g: jid, amount: e.amount, ts: e.ts, day: e.day, by: "", from: e.author, text: e.text, src: "import", batch };
+        const d = days[e.day] || { count: 0, total: 0 };
+        d.count += 1;
+        d.total = Math.round((d.total + e.amount) * 100) / 100;
+        days[e.day] = d;
+        if(!delta[e.day]) delta[e.day] = { count: 0, total: 0 };
+        delta[e.day].count += 1;
+        delta[e.day].total = Math.round((delta[e.day].total + e.amount) * 100) / 100;
+        out.added++;
+        out.total = Math.round((out.total + e.amount) * 100) / 100;
+      }
+      if(!out.added){ out.error = "همه‌ی فیش‌های این فایل قبلاً شمرده شده‌اند"; return out; }
+      let lastTs = 0, lastAmount = 0;
+      for(const e of entries) if(e.ts >= lastTs){ lastTs = e.ts; lastAmount = e.amount; }
+      if(!this.tally.last[jid] || (this.tally.last[jid].ts || 0) < lastTs) this.tally.last[jid] = { ts: lastTs, amount: lastAmount };
+      const imp = this.tally.imports[jid] || (this.tally.imports[jid] = { batches: {} });
+      if(!imp.batches) imp.batches = {};
+      imp.batches[batch] = { at: Date.now(), count: out.added, total: out.total, days: delta };
+      this.trimTallyCounted();
+      this.saveTally(true);
+      this.broadcast({ type: "tally", tally: this.getTallyForPanel() });
+      out.ok = true;
+      out.batch = batch;
+      console.log("📥 ورود فایل: گروه " + (this.groupNameOf(jid) || jid) + " +" + out.added + " فیش / " + out.total);
+      return out;
+    }catch(e){
+      console.error("importTallyText:", e.message);
+      out.error = "خواندن فایل ناموفق بود";
+      return out;
+    }
+  }
+
+  /* واگرد یک دسته ورود فایل */
+  undoTallyImport(jid, batch){
+    try{
+      const imp = (this.tally.imports || {})[jid];
+      const b = imp && imp.batches && imp.batches[batch];
+      if(!b) return { ok: false, error: "این ورود پیدا نشد" };
+      const days = (this.tally.days || {})[jid] || {};
+      for(const day of Object.keys(b.days || {})){
+        const d = days[day];
+        if(!d) continue;
+        d.count -= (b.days[day].count || 0);
+        d.total = Math.round((d.total - (b.days[day].total || 0)) * 100) / 100;
+        if(d.count <= 0 || d.total <= 0) delete days[day];
+        else days[day] = d;
+      }
+      const counted = this.tally.counted || {};
+      for(const id of Object.keys(counted)) if(counted[id] && counted[id].batch === batch) delete counted[id];
+      delete imp.batches[batch];
+      if(!Object.keys(imp.batches).length) delete this.tally.imports[jid];
+      const rest = Object.values(counted).filter(c => c && c.g === jid);
+      if(rest.length){
+        rest.sort((a, b2) => (b2.ts || 0) - (a.ts || 0));
+        this.tally.last[jid] = { ts: rest[0].ts, amount: rest[0].amount };
+      }else delete this.tally.last[jid];
+      this.saveTally(true);
+      this.broadcast({ type: "tally", tally: this.getTallyForPanel() });
+      return { ok: true, data: this.getTallyForPanel(), available: tallyAvailable(this) };
+    }catch(e){
+      console.error("undoTallyImport:", e.message);
+      return { ok: false, error: "واگرد ناموفق بود" };
+    }
+  }
+
   getTallyForPanel(){
     const today = new Date().toISOString().slice(0, 10);
     const out = { groups: [], totals: { count: 0, total: 0 }, today: { count: 0, total: 0 }, todayKey: today };
@@ -2894,11 +3103,20 @@ class UserBot {
       }
       const t = days[today] || { count: 0, total: 0 };
       const last = (this.tally.last || {})[g.jid] || null;
+      const impB = ((this.tally.imports || {})[g.jid] || {}).batches || {};
+      let importCount = 0, importTotal = 0, importBatch = "", importAt = 0;
+      for(const bid of Object.keys(impB)){
+        const b = impB[bid] || {};
+        importCount += b.count || 0;
+        importTotal += b.total || 0;
+        if((b.at || 0) >= importAt){ importAt = b.at || 0; importBatch = bid; }
+      }
       out.groups.push({
         jid: g.jid, name: g.name || this.groupNameOf(g.jid) || g.jid,
         count, total: Math.round(total * 100) / 100,
         todayCount: t.count || 0, todayTotal: Math.round((t.total || 0) * 100) / 100,
-        lastAt: last ? last.ts : null, lastAmount: last ? last.amount : null
+        lastAt: last ? last.ts : null, lastAmount: last ? last.amount : null,
+        importCount, importTotal: Math.round(importTotal * 100) / 100, importBatch, importAt
       });
       out.totals.count += count; out.totals.total += total;
       out.today.count += t.count || 0; out.today.total += t.total || 0;
@@ -4749,7 +4967,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.2", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.3", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
