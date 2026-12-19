@@ -36,6 +36,10 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const crypto = require("crypto");
+/* v33.5: ساخت PDF راپورت روزانه */
+let PDFDocument = null, ArabicShaper = null;
+try{ PDFDocument = require("pdfkit"); }catch(e){ console.error("⚠️ pdfkit نصب نیست — راپورت PDF کار نمی‌کند"); }
+try{ ArabicShaper = (require("arabic-persian-reshaper") || {}).ArabicShaper; }catch(e){ console.error("⚠️ reshaper نصب نیست"); }
 const zlib = require("zlib");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
@@ -898,6 +902,119 @@ function parseTallyAmount(text){
   const n = parseFloat(num || "0");
   if(!isFinite(n) || n <= 0) return 0;
   return Math.round(n * 100) / 100;
+}
+
+/* ---------- v33.5: راپورت روزانه PDF (هر گروه یک فایل) ----------
+   مرز روز = نیمه‌شب به وقت کابل (UTC+4:30). گزارش هر روز ۰۰:۰۵ همان شب
+   برای «روز قبل» ساخته و به چت خودِ ربات (Message Yourself) فرستاده می‌شود. */
+const TALLY_TZ_OFFSET_MIN = 270; /* Asia/Kabul */
+const REPORT_FONT = require("path").join(__dirname, "assets", "Vazirmatn-Regular.ttf");
+const RTL_CH = /[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const DIGIT_CH = /[0-9\u06F0-\u06F9\u0660-\u0669]/;
+const NEUTRAL_CH = /[\s.,:;،؛\-–—_/\\()\[\]{}%+×]/;
+
+function faDigits(s){ return String(s == null ? "" : s).replace(/[0-9]/g, d => "۰۱۲۳۴۵۶۷۸۹"[+d]); }
+function faMoney(n){
+  const v = Math.round((Number(n) || 0) * 100) / 100;
+  const parts = String(v).split(".");
+  let out = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  if(parts[1]) out += "." + parts[1];
+  return faDigits(out);
+}
+/* متن فارسی را برای PDF آماده می‌کند: اتصال حروف + ترتیب راست‌به‌چپ */
+function shapeFa(s){
+  const src = String(s == null ? "" : s);
+  if(!ArabicShaper) return src;
+  const shaped = ArabicShaper.convertArabic(src);
+  const runs = [];
+  let cur = "", curRtl = null;
+  for(const ch of shaped){
+    if(NEUTRAL_CH.test(ch)){ cur += ch; continue; }
+    const rtl = DIGIT_CH.test(ch) ? false : RTL_CH.test(ch);
+    if(curRtl === null){ curRtl = rtl; cur += ch; continue; }
+    if(rtl === curRtl) cur += ch;
+    else { runs.push({ t: cur, rtl: curRtl }); cur = ch; curRtl = rtl; }
+  }
+  if(cur) runs.push({ t: cur, rtl: !!curRtl });
+  let out = "";
+  for(let i = runs.length - 1; i >= 0; i--){
+    out += runs[i].rtl ? Array.from(runs[i].t).reverse().join("") : runs[i].t;
+  }
+  return out;
+}
+function tallyDayKey(ts){
+  const d = new Date((Number(ts) || Date.now()) + TALLY_TZ_OFFSET_MIN * 60000);
+  return d.toISOString().slice(0, 10);
+}
+function tallyNow(){ return tallyDayKey(Date.now()); }
+function tallyPrevDay(day){ return tallyDayKey(Date.parse(day + "T00:00:00Z") - 86400000 + TALLY_TZ_OFFSET_MIN * 60000); }
+function tallyDayLabel(day){
+  const d = new Date(Date.parse(day + "T00:00:00Z"));
+  if(isNaN(d.getTime())) return String(day || "");
+  const p = n => String(n).padStart(2, "0");
+  return faDigits(d.getUTCFullYear() + "/" + p(d.getUTCMonth() + 1) + "/" + p(d.getUTCDate()));
+}
+function tallyTimeLabel(ts){
+  const d = new Date((Number(ts) || 0) + TALLY_TZ_OFFSET_MIN * 60000);
+  const p = n => String(n).padStart(2, "0");
+  return faDigits(p(d.getUTCHours()) + ":" + p(d.getUTCMinutes()));
+}
+
+/* ساخت فایل PDF یک گروه در یک روز */
+async function buildTallyPdf(opt){
+  const o = opt || {};
+  if(!PDFDocument) throw new Error("pdfkit نصب نیست");
+  const rows = Array.isArray(o.rows) ? o.rows : [];
+  const doc = new PDFDocument({ size: "A4", margin: 36, autoFirstPage: true });
+  doc.page.margins.bottom = 0; /* صفحه‌بندی را خودمان می‌کنیم */
+  const chunks = [];
+  const finished = new Promise((res, rej) => {
+    doc.on("data", c => chunks.push(c));
+    doc.on("end", () => res(Buffer.concat(chunks)));
+    doc.on("error", rej);
+  });
+  try{ doc.registerFont("fa", REPORT_FONT); doc.font("fa"); }catch(e){}
+  const W = doc.page.width, H = doc.page.height, M = 36, CW = W - M * 2, RIGHT = M + CW;
+  const colRow = 44, colTime = 84, colAmount = 132;
+  const xRow = RIGHT - colRow, xTime = xRow - colTime, xAmount = xTime - colAmount;
+  const head = () => {
+    doc.fillColor("#0f172a").fontSize(16).text(shapeFa("راپورت روزانه حساب فیش و پول"), M, M, { width: CW, align: "center" });
+    doc.moveDown(0.25);
+    doc.fillColor("#334155").fontSize(11).text(shapeFa("گروه: " + String(o.groupName || "")), M, doc.y, { width: CW, align: "center" });
+    doc.fillColor("#64748b").fontSize(10).text(shapeFa("تاریخ: " + tallyDayLabel(o.day)), M, doc.y, { width: CW, align: "center" });
+    doc.moveDown(0.7);
+    const y = doc.y;
+    doc.rect(M, y, CW, 22).fill("#eef2f7");
+    doc.fillColor("#0f172a").fontSize(10.5);
+    doc.text(shapeFa("ردیف"), xRow, y + 6, { width: colRow, align: "right" });
+    doc.text(shapeFa("ساعت"), xTime, y + 6, { width: colTime, align: "right" });
+    doc.text(shapeFa("مبلغ"), xAmount, y + 6, { width: colAmount, align: "right" });
+    doc.y = y + 28;
+    return y + 28;
+  };
+  let y = head();
+  rows.forEach((r, i) => {
+    if(y > H - 90){ doc.addPage(); y = head(); }
+    doc.fillColor(i % 2 ? "#0f172a" : "#1e293b").fontSize(10);
+    doc.text(shapeFa(faDigits(i + 1)), xRow, y, { width: colRow, align: "right" });
+    doc.text(shapeFa(tallyTimeLabel(r.ts)), xTime, y, { width: colTime, align: "right" });
+    doc.text(shapeFa(faMoney(r.amount)), xAmount, y, { width: colAmount, align: "right" });
+    y += 17;
+    doc.moveTo(M, y - 4).lineTo(RIGHT, y - 4).lineWidth(0.3).strokeColor("#e2e8f0").stroke();
+  });
+  if(!rows.length){
+    doc.fillColor("#94a3b8").fontSize(10).text(shapeFa("در این روز فیلمی شمرده نشده"), M, y, { width: CW, align: "center" });
+    y += 24;
+  }
+  const total = rows.reduce((a, b) => a + (Number(b.amount) || 0), 0);
+  if(y > H - 70){ doc.addPage(); y = M + 10; }
+  doc.moveTo(M, y + 4).lineTo(RIGHT, y + 4).lineWidth(1).strokeColor("#0f172a").stroke();
+  doc.fillColor("#0f172a").fontSize(12);
+  doc.text(shapeFa("تعداد فیش: " + faDigits(rows.length)), M, y + 12, { width: CW / 2, align: "right" });
+  doc.text(shapeFa("جمع کل: " + faMoney(total)), M + CW / 2, y + 12, { width: CW / 2, align: "left" });
+  doc.fillColor("#94a3b8").fontSize(8.5).text(shapeFa("Mini Bot — ساخته‌شده به‌صورت خودکار"), M, H - 46, { width: CW, align: "center" });
+  doc.end();
+  return finished;
 }
 
 /* ---------- v33.3: ورود تاریخچه از «فایل صادر شده» واتساپ ----------
@@ -2972,7 +3089,7 @@ class UserBot {
       if(this.tally.counted[id]) return false;
       const amount = p.reply.amount;
       const ts = p.ts || Date.now();
-      const day = new Date(ts).toISOString().slice(0, 10);
+      const day = tallyDayKey(ts); /* مرز روز به وقت کابل */
       this.tally.counted[id] = {
         g: jid, amount, ts, day,
         by: p.reply.by || p.ok.by || "", from: p.from || "",
@@ -3098,8 +3215,66 @@ class UserBot {
     }
   }
 
+  /* ---------- v33.5: راپورت روزانه PDF ---------- */
+  tallyReportCfg(){
+    const c = this.tallyCfg || {};
+    const t = String(c.reportTime || "");
+    return {
+      enabled: c.reportEnabled !== false,
+      time: /^\d{1,2}:\d{2}$/.test(t) ? t : "00:05",
+      lastDay: c.lastReportDay || ""
+    };
+  }
+
+  /* ردیف‌های شمارش‌شده‌ی یک گروه در یک روز */
+  tallyDayRows(jid, day){
+    const out = [];
+    const c = this.tally.counted || {};
+    for(const id of Object.keys(c)){
+      const r = c[id];
+      if(!r || r.g !== jid) continue;
+      const d = r.day || tallyDayKey(r.ts);
+      if(d !== day) continue;
+      out.push({ ts: r.ts, amount: Number(r.amount) || 0, from: r.from || "" });
+    }
+    out.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    return out;
+  }
+
+  /* هر گروه یک PDF — به چت خودِ ربات (Message Yourself) */
+  async sendTallyReports(day){
+    const res = { ok: false, day: String(day || ""), sent: 0, groups: [], error: "" };
+    try{
+      if(!this.sock) { res.error = "ربات وصل نیست"; return res; }
+      const self = selfJidCandidates(this)[0] || (this.sock.user && this.sock.user.id);
+      if(!self){ res.error = "چت خود پیدا نشد"; return res; }
+      for(const g of (this.tallyCfg.groups || [])){
+        const rows = this.tallyDayRows(g.jid, res.day);
+        if(!rows.length) continue;
+        const name = g.name || this.groupNameOf(g.jid) || "گروه";
+        const buf = await buildTallyPdf({ groupName: name, day: res.day, rows });
+        const safe = String(name).replace(/[^\w\u0600-\u06FF-]+/g, "_").slice(0, 40) || "group";
+        await this.sock.sendMessage(self, {
+          document: buf,
+          mimetype: "application/pdf",
+          fileName: "report-" + res.day + "-" + safe + ".pdf"
+        });
+        res.sent++;
+        res.groups.push({ jid: g.jid, name, count: rows.length });
+        await sleep(1200);
+      }
+      res.ok = res.sent > 0;
+      if(!res.sent) res.error = "برای این روز فیلمی شمرده نشده";
+      return res;
+    }catch(e){
+      console.error("sendTallyReports:", e.message);
+      res.error = "ارسال گزارش ناموفق بود";
+      return res;
+    }
+  }
+
   getTallyForPanel(){
-    const today = new Date().toISOString().slice(0, 10);
+    const today = tallyNow();
     const out = { groups: [], totals: { count: 0, total: 0 }, today: { count: 0, total: 0 }, todayKey: today, enabled: this.tallyEnabled() };
     for(const g of (this.tallyCfg.groups || [])){
       const days = (this.tally.days || {})[g.jid] || {};
@@ -4995,7 +5170,7 @@ app.post("/api/tally-import-undo", (req, res) => {
   res.status(r.ok ? 200 : 400).json(r);
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.4", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.5", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -5378,7 +5553,7 @@ function tallyAvailable(u){
 app.get("/api/tally", (req, res) => {
   res.set("Cache-Control", "no-store");
   const u = req.user;
-  res.json({ ok: true, data: u.getTallyForPanel(), available: tallyAvailable(u) });
+  res.json({ ok: true, data: u.getTallyForPanel(), available: tallyAvailable(u), report: u.tallyReportCfg() });
 });
 
 /* کاربر خودش گروه‌های شمارش را انتخاب می‌کند (همان کاری که ادمین می‌کرد) */
@@ -5401,6 +5576,30 @@ app.post("/api/tally-toggle", (req, res) => {
   u.saveTally(true);
   u.broadcast({ type: "tally", tally: u.getTallyForPanel() });
   res.json({ ok: true, enabled: u.tallyEnabled(), data: u.getTallyForPanel() });
+});
+
+/* v33.5: تنظیمات راپورت روزانه PDF (روشن/خاموش + ساعت) */
+app.post("/api/tally-report", (req, res) => {
+  const u = req.user;
+  const b = req.body || {};
+  if(b.enabled !== undefined) u.tallyCfg.reportEnabled = !!b.enabled;
+  if(b.time !== undefined){
+    const t = String(b.time || "").trim();
+    if(!/^\d{1,2}:\d{2}$/.test(t)) return res.status(400).json({ ok: false, error: "ساعت نامعتبر است" });
+    const parts = t.split(":").map(Number);
+    if(parts[0] > 23 || parts[1] > 59) return res.status(400).json({ ok: false, error: "ساعت نامعتبر است" });
+    u.tallyCfg.reportTime = String(parts[0]).padStart(2, "0") + ":" + String(parts[1]).padStart(2, "0");
+  }
+  u.saveTally(true);
+  res.json({ ok: true, report: u.tallyReportCfg(), data: u.getTallyForPanel() });
+});
+
+/* ارسال آزمایشی/دستی گزارش یک روز */
+app.post("/api/tally-report-send", async (req, res) => {
+  const u = req.user;
+  const day = String((req.body && req.body.day) || "") || tallyNow();
+  const r = await u.sendTallyReports(day);
+  res.status(r.ok ? 200 : 400).json(Object.assign({ report: u.tallyReportCfg() }, r));
 });
 
 /* v22: ثبت دستی فیش — فایل از گوشی کاربر مستقیم به ربات
@@ -6053,6 +6252,30 @@ setInterval(() => {
 
 /* v31: تمدید خودکار پلن‌ها هر ۶ ساعت — حتی اگر کاربر هیچ پیامی نفرستد */
 setInterval(() => { try{ sweepPlans("دوره‌ای"); }catch(e){} }, 6 * 60 * 60 * 1000);
+
+/* v33.5: هر دقیقه چک کن — ساعت گزارش هر کاربر رسیده؟ */
+async function tallyReportTick(){
+  const nowDay = tallyNow();
+  const d = new Date(Date.now() + TALLY_TZ_OFFSET_MIN * 60000);
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+  for(const u of users.values()){
+    try{
+      const cfg = u.tallyReportCfg();
+      if(!cfg.enabled || !u.sock) continue;
+      const hm = cfg.time.split(":").map(Number);
+      if(mins < hm[0] * 60 + hm[1]) continue;
+      const day = tallyPrevDay(nowDay);
+      if(cfg.lastDay === day) continue;
+      const r = await u.sendTallyReports(day);
+      if(r.ok || r.sent === 0){
+        u.tallyCfg.lastReportDay = day;
+        u.saveTally(false);
+      }
+      console.log("📄 راپورت " + day + " → " + r.sent + " گروه" + (r.error ? " | " + r.error : ""));
+    }catch(e){}
+  }
+}
+setInterval(() => { tallyReportTick().catch(() => {}); }, 60 * 1000);
 
 /* v30: پاک‌سازی دوره‌ای فیش‌های قدیمی برای همه‌ی کاربران (هر ۶ ساعت) */
 setInterval(() => {
