@@ -960,6 +960,39 @@ function tallyTimeLabel(ts){
   return faDigits(p(d.getUTCHours()) + ":" + p(d.getUTCMinutes()));
 }
 
+/* PDF متنی را به PDF تصویری تبدیل می‌کند تا متن فارسی در همه‌ی نمایشگرها
+   دقیقاً همان‌طور که ساخته شده دیده شود (بدون بازچینش متن توسط برنامه‌ی نمایش) */
+async function rasterizePdf(vector, scale){
+  const { PDFiumLibrary } = require("@hyzyla/pdfium");
+  const sharp = require("sharp");
+  const lib = await PDFiumLibrary.init();
+  try{
+    const src = await lib.loadDocument(new Uint8Array(vector));
+    const pages = src.getPageCount();
+    const out = new PDFDocument({ size: "A4", margin: 0 });
+    const chunks = [];
+    const done = new Promise((res, rej) => {
+      out.on("data", c => chunks.push(c));
+      out.on("end", () => res(Buffer.concat(chunks)));
+      out.on("error", rej);
+    });
+    for(let i = 0; i < pages; i++){
+      const pg = await src.getPage(i);
+      const img = await pg.render({ scale: scale || 2 });
+      const png = await sharp(Buffer.from(img.data), { raw: { width: img.width, height: img.height, channels: 4 } })
+        .png({ compressionLevel: 9 }).toBuffer();
+      if(i) out.addPage({ size: "A4", margin: 0 });
+      out.image(png, 0, 0, { fit: [out.page.width, out.page.height], align: "center", valign: "center" });
+    }
+    out.end();
+    const res = await done;
+    try{ src.destroy(); }catch(e){}
+    return res;
+  }finally{
+    try{ lib.destroy(); }catch(e){}
+  }
+}
+
 /* ساخت فایل PDF یک گروه در یک روز */
 async function buildTallyPdf(opt){
   const o = opt || {};
@@ -1014,7 +1047,13 @@ async function buildTallyPdf(opt){
   doc.text(shapeFa("جمع کل: " + faMoney(total)), M + CW / 2, y + 12, { width: CW / 2, align: "left" });
   doc.fillColor("#94a3b8").fontSize(8.5).text(shapeFa("Mini Bot — ساخته‌شده به‌صورت خودکار"), M, H - 46, { width: CW, align: "center" });
   doc.end();
-  return finished;
+  const vector = await finished;
+  try{
+    return await rasterizePdf(vector);
+  }catch(e){
+    console.error("rasterizePdf:", e.message);
+    return vector;
+  }
 }
 
 /* ---------- v33.3: ورود تاریخچه از «فایل صادر شده» واتساپ ----------
