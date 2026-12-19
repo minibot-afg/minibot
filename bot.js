@@ -2651,7 +2651,7 @@ class UserBot {
       queue: {}
     };
     /* v33: حساب فیش گروه‌ها — فقط گروه‌های انتخاب‌شده، هر گروه جدا شمرده می‌شود */
-    this.tallyCfg = { groups: [] }; /* [{jid, name}] */
+    this.tallyCfg = { groups: [], enabled: true }; /* [{jid, name}] + کلید روشن/خاموش */
     this.tally = { pending: {}, counted: {}, days: {}, last: {}, imports: {} };
 
     this.sock = null;
@@ -2887,7 +2887,7 @@ class UserBot {
       if(!fs.existsSync(this.tallyFile)) return;
       const raw = JSON.parse(fs.readFileSync(this.tallyFile, "utf8")) || {};
       const cfg = raw.cfg || {};
-      this.tallyCfg = { groups: Array.isArray(cfg.groups) ? cfg.groups : [] };
+      this.tallyCfg = { groups: Array.isArray(cfg.groups) ? cfg.groups : [], enabled: cfg.enabled !== false };
       const t = raw.tally || {};
       this.tally = {
         pending: (t.pending && typeof t.pending === "object") ? t.pending : {},
@@ -2913,9 +2913,14 @@ class UserBot {
   }
 
   /* فیش تازه در گروه — نامزد شمارش (فقط رسانه) */
+  tallyEnabled(){
+    return this.tallyCfg.enabled !== false;
+  }
+
   tallyNoteMedia(jid, msg){
     try{
       const id = msg.key && msg.key.id;
+      if(!this.tallyEnabled()) return false; /* خاموش است — هیچ فیشی نامزد نمی‌شود */
       if(!id || !this.tallyGroup(jid)) return false;
       if(this.tally.counted[id]) return false;
       const cur = this.tally.pending[id] || {};
@@ -2960,6 +2965,7 @@ class UserBot {
   }
 
   tallyTryCount(jid, id){
+    if(!this.tallyEnabled()) return false; /* خاموش است */
     try{
       const p = this.tally.pending[id];
       if(!p || !p.ok || !p.reply) return false; /* باید هم 🆗️ و هم ریپلای باشد */
@@ -3094,7 +3100,7 @@ class UserBot {
 
   getTallyForPanel(){
     const today = new Date().toISOString().slice(0, 10);
-    const out = { groups: [], totals: { count: 0, total: 0 }, today: { count: 0, total: 0 }, todayKey: today };
+    const out = { groups: [], totals: { count: 0, total: 0 }, today: { count: 0, total: 0 }, todayKey: today, enabled: this.tallyEnabled() };
     for(const g of (this.tallyCfg.groups || [])){
       const days = (this.tally.days || {})[g.jid] || {};
       let count = 0, total = 0;
@@ -4989,7 +4995,7 @@ app.post("/api/tally-import-undo", (req, res) => {
   res.status(r.ok ? 200 : 400).json(r);
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.3", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.4", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -5386,6 +5392,15 @@ app.post("/api/tally-group", (req, res) => {
   else u.tallyCfg.groups.push({ jid, name: String((req.body && req.body.name) || u.groupNameOf(jid) || "") });
   u.saveTally(true);
   res.json({ ok: true, toggled: idx < 0, count: u.tallyCfg.groups.length, data: u.getTallyForPanel(), available: tallyAvailable(u) });
+});
+
+/* v33.4: کلید روشن/خاموش حساب فیش و پول — مثل دو قابلیت دیگر صرافی */
+app.post("/api/tally-toggle", (req, res) => {
+  const u = req.user;
+  u.tallyCfg.enabled = !!(req.body && req.body.enabled);
+  u.saveTally(true);
+  u.broadcast({ type: "tally", tally: u.getTallyForPanel() });
+  res.json({ ok: true, enabled: u.tallyEnabled(), data: u.getTallyForPanel() });
 });
 
 /* v22: ثبت دستی فیش — فایل از گوشی کاربر مستقیم به ربات
