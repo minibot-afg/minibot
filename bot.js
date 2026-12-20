@@ -2375,6 +2375,10 @@ function backupSoon(gid, reason){
 /* v33: بکاپ فوری واقعی — بدون تأخیر و بدون سقف ۹۰ ثانیه‌ای. درخواست‌ها برای هر
    کاربر پشت سر هم صف می‌شوند تا دو کامیت همزمان روی هم نیفتد. */
 const _backupNowQueue = new Map();
+/* v34: اگر بکاپ فوری شکست بخورد (لی‌میت/قطعی گیت‌هاب)، شمارش در صف «ذخیره‌نشده» می‌ماند
+   و هر ۶۰ ثانیه دوباره تلاش می‌شود تا مبلغ از دست نرود */
+const _tallyUnsaved = new Set();
+function tallyHasUnsaved(gid){ return _tallyUnsaved.has(gid); }
 function backupNow(gid, reason){
   try{
     if(!cloudEnabled() || !gid || !users.has(gid)) return;
@@ -2382,11 +2386,13 @@ function backupNow(gid, reason){
     const next = prev.then(async () => {
       for(let i = 0; i < 3; i++){
         const r = await backupUser(gid, reason || "فوری", true);
-        if(r && r.ok) return r;
+        if(r && r.ok){ _tallyUnsaved.delete(gid); return r; }
         await new Promise(res => setTimeout(res, 4000));
       }
+      _tallyUnsaved.add(gid);
+      console.warn("⚠️ بکاپ فوری ناموفق [" + String(gid).slice(0, 10) + "] — در صف تلاش دوباره");
       return null;
-    }).catch(e => console.error("backupNow:", e.message));
+    }).catch(e => { _tallyUnsaved.add(gid); console.error("backupNow:", e.message); });
     _backupNowQueue.set(gid, next);
   }catch(e){ console.error("backupNow:", e.message); }
 }
@@ -2530,6 +2536,11 @@ async function restoreAllFromGithub(){
           take("users/" + gid + "/confirm.json", u.confirmFile);
           take("users/" + gid + "/plan-req.json", u.planReqFile);
           take("users/" + gid + "/otp.json", u.otpFile); /* v32 */
+          /* v34: حساب فیش گروه‌ها (مبالغ) — قبلاً بکاپ می‌شد ولی بازیابی نمی‌شد
+             و با هر ری‌استارت جمع مبالغ صفر می‌شد */
+          const hadTally = fs.existsSync(u.tallyFile) && fs.statSync(u.tallyFile).size > 0;
+          take("users/" + gid + "/tally.json", u.tallyFile);
+          if(!hadTally && fs.existsSync(u.tallyFile)) console.log("☁️ حساب فیش [" + gid.slice(0, 10) + "]: بازیابی شد");
           /* نشست واتساپ — کل پوشه یکجا */
           const srcAuth = path.join(cloudDir, "users", gid, "auth_info");
           if(fs.existsSync(srcAuth)){
@@ -2577,6 +2588,12 @@ async function restoreAllFromGithub(){
           if(!fs.existsSync(u.confirmFile)) await ghGetFile("users/" + gid + "/confirm.json", u.confirmFile);
           if(!fs.existsSync(u.planReqFile)) await ghGetFile("users/" + gid + "/plan-req.json", u.planReqFile);
           if(!fs.existsSync(u.otpFile)) await ghGetFile("users/" + gid + "/otp.json", u.otpFile); /* v32 */
+          /* v34: بازیابی حساب فیش گروه‌ها (مبالغ) */
+          if(!fs.existsSync(u.tallyFile) || fs.statSync(u.tallyFile).size === 0){
+            if(await ghGetFile("users/" + gid + "/tally.json", u.tallyFile)){
+              console.log("☁️ حساب فیش [" + gid.slice(0, 10) + "]: بازیابی شد");
+            }
+          }
           /* نشست */
           const r = await ghApi("GET", "/repos/" + GH_REPO + "/contents/users/" + gid + "/auth_info");
           if(r.ok){
@@ -6600,6 +6617,15 @@ async function tallyReportTick(){
   }
 }
 setInterval(() => { tallyReportTick().catch(() => {}); }, 60 * 1000);
+
+/* v34: تلاش دوباره‌ی بکاپ شمارش‌های ذخیره‌نشده — هر ۶۰ ثانیه */
+setInterval(() => {
+  if(!_tallyUnsaved.size) return;
+  for(const gid of Array.from(_tallyUnsaved)){
+    if(!users.has(gid)){ _tallyUnsaved.delete(gid); continue; }
+    backupNow(gid, "تلاش دوباره شمارش");
+  }
+}, 60 * 1000);
 
 /* v30: پاک‌سازی دوره‌ای فیش‌های قدیمی برای همه‌ی کاربران (هر ۶ ساعت) */
 setInterval(() => {
