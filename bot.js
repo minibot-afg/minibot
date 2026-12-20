@@ -6675,6 +6675,17 @@ setInterval(() => {
 setInterval(() => { try{ sweepPlans("دوره‌ای"); }catch(e){} }, 6 * 60 * 60 * 1000);
 
 /* v33.5: هر دقیقه چک کن — ساعت گزارش هر کاربر رسیده؟ */
+/* v35.1: روزِ راپورت — اگر امروز فیشی شمرده شده، همان روز؛ وگرنه روز قبل.
+   این‌طور ساعت دلخواه هم واقعاً کار می‌کند (مثلاً ۱۴:۵۷ = راپورت امروز تا همین لحظه). */
+function tallyReportDay(u, nowDay){
+  try{
+    for(const g of (u.tallyCfg.groups || [])){
+      if(u.tallyDayRows(g.jid, nowDay).length) return nowDay;
+    }
+  }catch(e){}
+  return tallyPrevDay(nowDay);
+}
+
 async function tallyReportTick(){
   const nowDay = tallyNow();
   const d = new Date(Date.now() + TALLY_TZ_OFFSET_MIN * 60000);
@@ -6686,14 +6697,16 @@ async function tallyReportTick(){
       if(!cfg.enabled || !u.sock || !u.tallyEnabled()) continue;
       const hm = cfg.time.split(":").map(Number);
       if(mins < hm[0] * 60 + hm[1]) continue;
-      const day = tallyPrevDay(nowDay);
+      const day = tallyReportDay(u, nowDay);
       if(cfg.lastDay === day) continue;
       const r = await u.sendTallyReports(day);
-      if(r.ok || r.sent === 0){
+      /* فقط وقتی چیزی برای فرستادن نبود یا ارسال موفق بود «انجام شد» ثبت می‌شود
+         تا خطای موقت (قطع بودن ربات) تا یک دقیقه بعد دوباره تلاش شود */
+      if(r.ok || /شمرده نشده|انتخاب نشده/.test(String(r.error || ""))){
         u.tallyCfg.lastReportDay = day;
         u.saveTally(false);
       }
-      console.log("📄 راپورت " + day + " → " + r.sent + " گروه" + (r.error ? " | " + r.error : ""));
+      console.log("📄 راپورت " + day + " → " + (r.ok ? "ارسال شد" : "ناموفق") + (r.error ? " | " + r.error : ""));
     }catch(e){}
   }
 }
