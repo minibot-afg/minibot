@@ -76,6 +76,8 @@ const OPENROUTER_VISION_MODEL = process.env.OPENROUTER_VISION_MODEL || "google/g
 
 /* v33.2: سقف توکن خروجی از محیط. کلید OpenRouter با اعتبار صفر، با max_tokens بالا
    خطای 402 می‌دهد؛ پس پیش‌فرض OpenRouter پایین‌تر است و با OPENROUTER_MAX_TOKENS عوض می‌شود. */
+/* v33.8: حالت چرخش سرویس‌ها — alternate (پیش‌فرض): Groq و OpenRouter یک‌درمیان */
+const AI_PROVIDER_MODE = String(process.env.AI_PROVIDER_MODE || "alternate").toLowerCase();
 const AI_MAX_TOKENS = Math.max(64, Math.min(4000, parseInt(process.env.AI_MAX_TOKENS || "1200", 10) || 1200));
 const OPENROUTER_MAX_TOKENS = Math.max(64, Math.min(4000, parseInt(process.env.OPENROUTER_MAX_TOKENS || "600", 10) || 600));
 
@@ -152,6 +154,20 @@ const keyManager = {
     for(let i = 1; i < KEYPOOL.length; i++) if(this.exhausted[i] < this.exhausted[best]) best = i;
     return { key: KEYPOOL[best].key, index: best, provider: KEYPOOL[best].provider, allCooling: true,
       waitMs: Math.max(0, this.exhausted[best] - now) };
+  },
+
+  /* v33.8: انتخاب کلید از یک سرویس مشخص — برای چرخش اجباری به‌ترتیب بین دو سرویس */
+  getNextFor(provider){
+    const now = Date.now();
+    const start = this.cursor.at;
+    for(let i = 0; i < KEYPOOL.length; i++){
+      const idx = (start + i) % KEYPOOL.length;
+      if(KEYPOOL[idx].provider === provider && this.exhausted[idx] <= now){
+        this.cursor.at = (idx + 1) % KEYPOOL.length;
+        return { key: KEYPOOL[idx].key, index: idx, provider };
+      }
+    }
+    return null;
   },
 
   /* برچسب خوانا برای آمار: Groq #1 / OpenRouter #1 */
@@ -1655,7 +1671,12 @@ ${ocrText.trim()}
   let attempt = 0;
 
   while(attempt < MAX_ATTEMPTS && Date.now() < DEADLINE){
-    const pick = keyManager.getNext();
+    /* v33.8: هر تلاش یک‌درمیان از سرویس دیگر — Groq و OpenRouter کنار هم و به‌ترتیب.
+       اگر یکی کلید آزاد نداشت، همان لحظه از دیگری گرفته می‌شود. */
+    const wantProvider = AI_PROVIDER_MODE === "alternate"
+      ? (attempt % 2 === 0 ? "groq" : "openrouter")
+      : null;
+    const pick = (wantProvider && keyManager.getNextFor(wantProvider)) || keyManager.getNext();
 
     /* همه کلیدها در استراحت: کمی صبر کن و دوباره امتحان کن (تلاش حساب نمی‌شود) */
     if(pick.allCooling){
@@ -1718,7 +1739,8 @@ ${ocrText.trim()}
       /* کلید نامعتبر یا بدون اعتبار → استراحت طولانی، نه ۵ ثانیه */
       if(res.status === 401 || res.status === 402 || res.status === 403){
         keyProblem = true;
-        keyManager.markExhausted(index, 30 * 60 * 1000);
+        /* v33.8: OpenRouter زودتر به چرخه برگردد تا هر دو سرویس کنار هم بمانند */
+        keyManager.markExhausted(index, pick.provider === "openrouter" ? 3 * 60 * 1000 : 30 * 60 * 1000);
         throw new Error(errMsg || ("کلید " + keyManager.labelFor(index) + " رد شد"));
       }
 
@@ -5236,7 +5258,7 @@ app.post("/api/tally-import-undo", (req, res) => {
   res.status(r.ok ? 200 : 400).json(r);
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.7", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report", "token-cap-env", "groq-model-fallback"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.8", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report", "token-cap-env", "groq-model-fallback", "provider-alternate"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
