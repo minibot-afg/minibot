@@ -1055,7 +1055,31 @@ async function buildGroupLedgerPdf(opt){
   const o = opt || {};
   if(!PDFDocument) throw new Error("pdfkit نصب نیست");
 
-  const rows = Array.isArray(o.rows) ? o.rows.slice() : [];
+  /* v35: همین قالب برای «چند گروه در یک فایل» هم کار می‌کند.
+     یا rows/groupName یک گروه، یا sections = [{ groupName, rows, fromDay, toDay }] */
+  const srcSections = (Array.isArray(o.sections) && o.sections.length)
+    ? o.sections
+    : [{ groupName: o.groupName, rows: o.rows, fromDay: o.fromDay, toDay: o.toDay }];
+  const sections = srcSections.map(sec => {
+    const rows = Array.isArray(sec && sec.rows) ? sec.rows.slice() : [];
+    const total = rows.reduce((sum, row) => sum + (Number(row && row.amount) || 0), 0);
+    return {
+      groupName: String((sec && sec.groupName) || "GROUP"),
+      rows,
+      total,
+      fromDay: (sec && sec.fromDay) || (rows[0] && rows[0].day) || "",
+      toDay: (sec && sec.toDay) || (rows[rows.length - 1] && rows[rows.length - 1].day) || ""
+    };
+  });
+  const multi = sections.length > 1;
+  let grandCount = 0, grandTotal = 0, minDay = "", maxDay = "";
+  for(const sec of sections){
+    grandCount += sec.rows.length;
+    grandTotal += sec.total;
+    if(sec.fromDay && (!minDay || String(sec.fromDay) < minDay)) minDay = String(sec.fromDay);
+    if(sec.toDay && (!maxDay || String(sec.toDay) > maxDay)) maxDay = String(sec.toDay);
+  }
+
   const doc = new PDFDocument({
     size: "A4",
     margins: { top: 34, bottom: 42, left: 34, right: 34 },
@@ -1076,13 +1100,14 @@ async function buildGroupLedgerPdf(opt){
   const RIGHT = PAGE_W - 34;
   const TABLE_W = RIGHT - LEFT;
 
-  // Keep the original report information, while using the new table design.
-  const total = rows.reduce((sum, row) => sum + (Number(row && row.amount) || 0), 0);
-  const fromDay = o.fromDay || (rows[0] && rows[0].day) || "";
-  const toDay = o.toDay || (rows[rows.length - 1] && rows[rows.length - 1].day) || "";
-  const groupName = String(o.groupName || "GROUP");
-  const asciiName = groupName.replace(/[^\x20-\x7E]+/g, " ").replace(/\s+/g, " ").trim();
-  const reportTitle = "OK AMOUNTS" + (asciiName ? " — " + asciiName.toUpperCase() : "");
+  const asciiOf = name => String(name || "").replace(/[^\x20-\x7E]+/g, " ").replace(/\s+/g, " ").trim();
+  let reportTitle;
+  if(multi){
+    reportTitle = "OK AMOUNTS — ALL GROUPS (" + sections.length + ")";
+  }else{
+    const asciiName = asciiOf(sections[0].groupName);
+    reportTitle = "OK AMOUNTS" + (asciiName ? " — " + asciiName.toUpperCase() : "");
+  }
 
   const widths = [72, 126, 170, TABLE_W - 368];
   const headers = ["Field", "Amount", "Date", "Time"];
@@ -1098,14 +1123,48 @@ async function buildGroupLedgerPdf(opt){
 
     doc.font("Helvetica").fontSize(8.5).fillColor("#526170")
       .text(
-        "Records: " + ledgerMoney(rows.length) +
-        "    |    Range: " + (fromDay || "-") + " to " + (toDay || "-") +
-        "    |    Total: " + ledgerMoney(total),
+        "Records: " + ledgerMoney(grandCount) +
+        "    |    Range: " + (minDay || "-") + " to " + (maxDay || "-") +
+        "    |    Total: " + ledgerMoney(grandTotal),
         LEFT, y + 22, { width: TABLE_W, align: "center", lineBreak: false }
       );
 
     y += 48;
-    drawTableHeader();
+  }
+
+  let faFontReady = false;
+  function ensureFaFont(){
+    if(faFontReady) return true;
+    try{ doc.registerFont("fa", REPORT_FONT); faFontReady = true; }catch(e){ faFontReady = false; }
+    return faFontReady;
+  }
+
+  function drawSectionBar(sec, index){
+    const name = String(sec.groupName || "");
+    const persian = /[^\x20-\x7E]/.test(name);
+    const nameX = LEFT + 30;
+    const nameW = TABLE_W - 190 - 30;
+    doc.save();
+    doc.rect(LEFT, y, TABLE_W, 20).fill("#E8EEF4");
+    if(multi){
+      doc.font("Helvetica-Bold").fontSize(9.6).fillColor("#19364F")
+        .text((index + 1) + ".", LEFT + 6, y + 5, { width: 22, align: "left", lineBreak: false });
+    }
+    if(persian && ensureFaFont()){
+      /* نام فارسی گروه — با فونت فارسی و حروف چسبیده */
+      doc.font("fa").fontSize(9.6).fillColor("#19364F")
+        .text(shapeFa(name), nameX, y + 5, { width: nameW, align: "right", lineBreak: false });
+    }else{
+      doc.font("Helvetica-Bold").fontSize(9.6).fillColor("#19364F")
+        .text(name, nameX, y + 5, { width: nameW, align: "left", lineBreak: false });
+    }
+    doc.font("Helvetica").fontSize(8.6).fillColor("#3C4C5C")
+      .text(
+        "Records: " + ledgerMoney(sec.rows.length) + "   |   Total: " + ledgerMoney(sec.total),
+        RIGHT - 185, y + 5, { width: 180, align: "right", lineBreak: false }
+      );
+    doc.restore();
+    y += 20;
   }
 
   function drawTableHeader(){
@@ -1167,43 +1226,48 @@ async function buildGroupLedgerPdf(opt){
     y += rowH;
   }
 
-  drawPageHeading();
-
-  rows.forEach((row, index) => {
-    if(y + rowH > bottomLimit){
-      doc.addPage({
-        size: "A4",
-        margins: { top: 34, bottom: 42, left: 34, right: 34 }
-      });
-      drawPageHeading();
-    }
-    drawRow(row || {}, index);
-  });
-
-  if(!rows.length){
-    doc.font("Helvetica").fontSize(10).fillColor("#64748B")
-      .text("No records available.", LEFT, y + 12, {
-        width: TABLE_W,
-        align: "center"
-      });
-    y += 30;
-  }
-
-  // Final total block, retained from the previous report.
-  if(y + 42 > bottomLimit){
+  function newPage(){
     doc.addPage({
       size: "A4",
       margins: { top: 34, bottom: 42, left: 34, right: 34 }
     });
     drawPageHeading();
   }
+
+  drawPageHeading();
+
+  sections.forEach((sec, si) => {
+    /* سربرگ گروه + هدر جدول باید با هم جا شوند */
+    if(y + 20 + headerH + rowH > bottomLimit) newPage();
+    drawSectionBar(sec, si);
+    drawTableHeader();
+    sec.rows.forEach((row, index) => {
+      if(y + rowH > bottomLimit){ newPage(); drawSectionBar(sec, si); drawTableHeader(); }
+      drawRow(row || {}, index);
+    });
+    if(!sec.rows.length){
+      doc.font("Helvetica").fontSize(10).fillColor("#64748B")
+        .text("No records available.", LEFT, y + 12, { width: TABLE_W, align: "center" });
+      y += 30;
+    }
+    /* جمع همان گروه */
+    if(y + 22 > bottomLimit){ newPage(); drawTableHeader(); }
+    doc.font("Helvetica-Bold").fontSize(9).fillColor("#19364F")
+      .text("GROUP TOTAL (" + ledgerMoney(sec.rows.length) + " records)", LEFT + 4, y + 5, { width: TABLE_W / 2, align: "left", lineBreak: false })
+      .text(ledgerMoney(sec.total), LEFT + TABLE_W / 2, y + 5, { width: TABLE_W / 2 - 4, align: "right", lineBreak: false });
+    doc.moveTo(LEFT, y + 19).lineTo(RIGHT, y + 19).lineWidth(0.7).strokeColor("#9FB2C4").stroke();
+    y += 28;
+  });
+
+  /* جمع کل */
+  if(y + 42 > bottomLimit) newPage();
   doc.moveTo(LEFT, y + 5).lineTo(RIGHT, y + 5)
     .lineWidth(1).strokeColor("#19364F").stroke();
   doc.font("Helvetica-Bold").fontSize(10.5).fillColor("#19364F")
-    .text("TOTAL (" + ledgerMoney(rows.length) + " records)", LEFT, y + 14, {
+    .text("TOTAL (" + ledgerMoney(grandCount) + " records)", LEFT, y + 14, {
       width: TABLE_W / 2, align: "left", lineBreak: false
     })
-    .text(ledgerMoney(total), LEFT + TABLE_W / 2, y + 14, {
+    .text(ledgerMoney(grandTotal), LEFT + TABLE_W / 2, y + 14, {
       width: TABLE_W / 2, align: "right", lineBreak: false
     });
 
@@ -3567,30 +3631,32 @@ class UserBot {
     return out;
   }
 
-  /* هر گروه یک PDF — به چت خودِ ربات (Message Yourself) */
+  /* v35: یک PDF برای همه‌ی گروه‌های انتخاب‌شده — همان قالب PDF دکمه‌ی دانلود —
+     و یک‌بار به چت خودِ ربات (Message Yourself) فرستاده می‌شود. */
   async sendTallyReports(day){
     const res = { ok: false, day: String(day || ""), sent: 0, groups: [], error: "" };
     try{
-      if(!this.sock) { res.error = "ربات وصل نیست"; return res; }
+      if(!this.sock){ res.error = "ربات وصل نیست"; return res; }
       const self = selfJidCandidates(this)[0] || (this.sock.user && this.sock.user.id);
       if(!self){ res.error = "چت خود پیدا نشد"; return res; }
+      const sections = [];
       for(const g of (this.tallyCfg.groups || [])){
         const rows = this.tallyDayRows(g.jid, res.day);
-        if(!rows.length) continue;
         const name = g.name || this.groupNameOf(g.jid) || "گروه";
-        const buf = await buildTallyPdf({ groupName: name, day: res.day, rows });
-        const safe = String(name).replace(/[^\w\u0600-\u06FF-]+/g, "_").slice(0, 40) || "group";
-        await this.sock.sendMessage(self, {
-          document: buf,
-          mimetype: "application/pdf",
-          fileName: "report-" + res.day + "-" + safe + ".pdf"
-        });
-        res.sent++;
-        res.groups.push({ jid: g.jid, name, count: rows.length });
-        await sleep(1200);
+        sections.push({ groupName: name, rows, fromDay: res.day, toDay: res.day });
+        res.groups.push({ jid: g.jid, name, count: rows.length, total: rows.reduce((a, b) => a + (Number(b.amount) || 0), 0) });
       }
-      res.ok = res.sent > 0;
-      if(!res.sent) res.error = "برای این روز فیلمی شمرده نشده";
+      if(!sections.length){ res.error = "گروهی برای شمارش انتخاب نشده"; return res; }
+      const records = sections.reduce((a, b) => a + b.rows.length, 0);
+      if(!records){ res.error = "برای این روز فیلمی شمرده نشده"; return res; }
+      const buf = await buildGroupLedgerPdf({ sections });
+      await this.sock.sendMessage(self, {
+        document: buf,
+        mimetype: "application/pdf",
+        fileName: "report-" + res.day + ".pdf"
+      });
+      res.sent = 1;
+      res.ok = true;
       return res;
     }catch(e){
       console.error("sendTallyReports:", e.message);
