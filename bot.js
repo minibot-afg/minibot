@@ -97,8 +97,20 @@ const KEYPOOL = (function(){
   return out;
 })();
 
+/* v33.7: زنجیره‌ی مدل‌های Groq — اولی پیش‌فرض، اگر جواب نداد مدل بعدی امتحان می‌شود */
+let GROQ_MODEL_CHAIN = [];
+let GROQ_MODEL_IDX = 0;
+function nextGroqModel(reason){
+  if(GROQ_MODEL_CHAIN.length < 2) return;
+  GROQ_MODEL_IDX = (GROQ_MODEL_IDX + 1) % GROQ_MODEL_CHAIN.length;
+  console.warn("🔁 مدل Groq بعدی: " + GROQ_MODEL_CHAIN[GROQ_MODEL_IDX] + " (" + String(reason || "").slice(0, 80) + ")");
+}
+function resetGroqModel(){
+  GROQ_MODEL_IDX = 0;
+}
+
 const PROVIDERS = {
-  groq: { url: GROQ_API_URL, model: () => VISION_MODEL, headers: () => ({}) },
+  groq: { url: GROQ_API_URL, model: () => GROQ_MODEL_CHAIN[GROQ_MODEL_IDX] || VISION_MODEL, headers: () => ({}) },
   openrouter: {
     url: OPENROUTER_API_URL,
     model: () => OPENROUTER_VISION_MODEL,
@@ -200,9 +212,9 @@ let TEXT_MODEL = null;
 let VISION_MODEL = null;
 
 const TEXT_PRIORITY = [
+  "qwen/qwen3.8-27b",
   "openai/gpt-oss-120b",
-  "openai/gpt-oss-20b",
-  "qwen/qwen3.8-27b"
+  "openai/gpt-oss-20b"
 ];
 
 const VISION_PRIORITY = [
@@ -1304,8 +1316,14 @@ async function detectModels(){
     VISION_MODEL = VISION_PRIORITY.find(m => available.includes(m)) ||
       available.find(id => id.includes("vision") || id.includes("maverick") || id.includes("qwen"));
 
+    /* v33.7: ترتیب زنجیره — مدل تصویر اول، بعد بقیه‌ی مدل‌های مجاز */
+    const chain = [VISION_MODEL, ...VISION_PRIORITY, ...TEXT_PRIORITY]
+      .filter((m, i, a) => m && available.includes(m) && a.indexOf(m) === i);
+    GROQ_MODEL_CHAIN = chain;
+    resetGroqModel();
     console.log("✅ مدل متن:", TEXT_MODEL || "❌");
     console.log("✅ مدل Vision:", VISION_MODEL || "❌");
+    console.log("✅ زنجیره‌ی مدل Groq:", GROQ_MODEL_CHAIN.join(" → ") || "❌");
     return { TEXT_MODEL, VISION_MODEL };
   }catch(e){
     console.error("❌ detectModels:", e.message);
@@ -1655,6 +1673,7 @@ ${ocrText.trim()}
     lastPick = pick;
     if(!model){ console.warn("⚠️ مدل " + pick.provider + " تعیین نشده — رد شد"); continue; }
 
+    let keyProblem = false;
     try{
       console.log("🔑 تلاش " + attempt + "/" + MAX_ATTEMPTS + " — " + keyManager.labelFor(index) + " | " + (model || "بدون مدل"));
       const __ctl = new AbortController();
@@ -1698,6 +1717,7 @@ ${ocrText.trim()}
 
       /* کلید نامعتبر یا بدون اعتبار → استراحت طولانی، نه ۵ ثانیه */
       if(res.status === 401 || res.status === 402 || res.status === 403){
+        keyProblem = true;
         keyManager.markExhausted(index, 30 * 60 * 1000);
         throw new Error(errMsg || ("کلید " + keyManager.labelFor(index) + " رد شد"));
       }
@@ -1727,6 +1747,8 @@ ${ocrText.trim()}
 
     }catch(e){
       console.error("خطا تلاش " + attempt + " (" + keyManager.labelFor(index) + "):", e.message);
+      /* v33.7: مشکل از مدل بود نه از کلید → مدل بعدی Groq */
+      if(pick.provider === "groq" && !keyProblem && !(e.message || "").includes("Rate limit")) nextGroqModel(e.message);
       if(e.message && !e.message.includes("Rate limit")){
         /* اگر همین حالا استراحت طولانی‌تری ست شده، آن را خراب نکن */
         if(keyManager.exhausted[index] <= Date.now()) keyManager.markExhausted(index, 5000);
@@ -5214,7 +5236,7 @@ app.post("/api/tally-import-undo", (req, res) => {
   res.status(r.ok ? 200 : 400).json(r);
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.6", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report", "token-cap-env"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.7", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report", "token-cap-env", "groq-model-fallback"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
