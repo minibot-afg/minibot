@@ -3069,7 +3069,7 @@ class UserBot {
       queue: {}
     };
     /* v33: حساب فیش گروه‌ها — فقط گروه‌های انتخاب‌شده، هر گروه جدا شمرده می‌شود */
-    this.tallyCfg = { groups: [], enabled: true }; /* [{jid, name}] + کلید روشن/خاموش */
+    this.tallyCfg = { groups: [], enabled: false }; /* v35: پیش‌فرض خاموش — فقط با روشن کردن کاربر کار می‌کند */
     this.tally = { pending: {}, counted: {}, days: {}, last: {}, imports: {} };
 
     this.sock = null;
@@ -3305,7 +3305,7 @@ class UserBot {
       if(!fs.existsSync(this.tallyFile)) return;
       const raw = JSON.parse(fs.readFileSync(this.tallyFile, "utf8")) || {};
       const cfg = raw.cfg || {};
-      this.tallyCfg = { groups: Array.isArray(cfg.groups) ? cfg.groups : [], enabled: cfg.enabled !== false };
+      this.tallyCfg = Object.assign({}, cfg, { groups: Array.isArray(cfg.groups) ? cfg.groups : [], enabled: cfg.enabled === true }); /* v35: پیش‌فرض خاموش */
       const t = raw.tally || {};
       this.tally = {
         pending: (t.pending && typeof t.pending === "object") ? t.pending : {},
@@ -3326,13 +3326,23 @@ class UserBot {
     if(immediate !== false) backupNow(this.gid, "شمارش فیش");
   }
 
+  /* v35: تغییر تنظیمات (کلید روشن/خاموش، انتخاب گروه، ساعت راپورت)
+     فقط روی دیسک نوشته می‌شود تا پاسخ پنل همان لحظه برگردد؛
+     بکاپ ابری بلافاصله بعد از ارسال پاسخ در پس‌زمینه انجام می‌شود. */
+  saveTallyCfg(){
+    try{
+      fs.mkdirSync(this.dir, { recursive: true });
+      fs.writeFileSync(this.tallyFile, JSON.stringify({ cfg: this.tallyCfg, tally: this.tally }, null, 2));
+    }catch(e){ console.error("saveTallyCfg:", e.message); }
+  }
+
   tallyGroup(jid){
     return (this.tallyCfg.groups || []).find(g => g.jid === jid) || null;
   }
 
   /* فیش تازه در گروه — نامزد شمارش (فقط رسانه) */
   tallyEnabled(){
-    return this.tallyCfg.enabled !== false;
+    return this.tallyCfg.enabled === true; /* v35: فقط با روشن کردن صریح */
   }
 
   tallyNoteMedia(jid, msg){
@@ -5052,8 +5062,9 @@ app.post("/api/admin/tally-group", (req, res) => {
   const idx = u.tallyCfg.groups.findIndex(g => g.jid === jid);
   if(idx >= 0) u.tallyCfg.groups.splice(idx, 1);
   else u.tallyCfg.groups.push({ jid, name: String((req.body && req.body.name) || u.groupNameOf(jid) || "") });
-  u.saveTally(true);
+  u.saveTallyCfg(); /* v35: پاسخ فوری */
   res.json({ ok: true, selected: idx < 0, count: u.tallyCfg.groups.length, data: u.getTallyForPanel() });
+  backupNow(u.gid, "انتخاب گروه شمارش (ادمین)");
 });
 app.get("/api/admin/users", (req, res) => {
   const list = [];
@@ -5881,17 +5892,19 @@ app.post("/api/tally-group", (req, res) => {
   const idx = u.tallyCfg.groups.findIndex(g => g.jid === jid);
   if(idx >= 0) u.tallyCfg.groups.splice(idx, 1);
   else u.tallyCfg.groups.push({ jid, name: String((req.body && req.body.name) || u.groupNameOf(jid) || "") });
-  u.saveTally(true);
+  u.saveTallyCfg(); /* v35: پاسخ فوری */
   res.json({ ok: true, toggled: idx < 0, count: u.tallyCfg.groups.length, data: u.getTallyForPanel(), available: tallyAvailable(u) });
+  backupNow(u.gid, "انتخاب گروه شمارش");
 });
 
 /* v33.4: کلید روشن/خاموش حساب فیش و پول — مثل دو قابلیت دیگر صرافی */
 app.post("/api/tally-toggle", (req, res) => {
   const u = req.user;
   u.tallyCfg.enabled = !!(req.body && req.body.enabled);
-  u.saveTally(true);
-  u.broadcast({ type: "tally", tally: u.getTallyForPanel() });
+  u.saveTallyCfg(); /* v35: بدون انتظار برای گیت‌هاب — کلید همان لحظه عوض می‌شود */
   res.json({ ok: true, enabled: u.tallyEnabled(), data: u.getTallyForPanel() });
+  try{ u.broadcast({ type: "tally", tally: u.getTallyForPanel() }); }catch(e){}
+  backupNow(u.gid, "کلید حساب فیش");
 });
 
 /* v33.5: تنظیمات راپورت روزانه PDF (روشن/خاموش + ساعت) */
@@ -5906,8 +5919,9 @@ app.post("/api/tally-report", (req, res) => {
     if(parts[0] > 23 || parts[1] > 59) return res.status(400).json({ ok: false, error: "ساعت نامعتبر است" });
     u.tallyCfg.reportTime = String(parts[0]).padStart(2, "0") + ":" + String(parts[1]).padStart(2, "0");
   }
-  u.saveTally(true);
+  u.saveTallyCfg(); /* v35: پاسخ فوری */
   res.json({ ok: true, report: u.tallyReportCfg(), data: u.getTallyForPanel() });
+  backupNow(u.gid, "تنظیم راپورت حساب فیش");
 });
 
 /* ارسال آزمایشی/دستی گزارش یک روز */
@@ -6602,7 +6616,8 @@ async function tallyReportTick(){
   for(const u of users.values()){
     try{
       const cfg = u.tallyReportCfg();
-      if(!cfg.enabled || !u.sock) continue;
+      /* v35: قابلیت خاموش است → هیچ راپورتی ساخته نمی‌شود */
+      if(!cfg.enabled || !u.sock || !u.tallyEnabled()) continue;
       const hm = cfg.time.split(":").map(Number);
       if(mins < hm[0] * 60 + hm[1]) continue;
       const day = tallyPrevDay(nowDay);
