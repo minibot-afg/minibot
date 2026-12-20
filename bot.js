@@ -72,7 +72,12 @@ const GROQ_KEYS = (process.env.GROQ_KEYS || "")
 const OPENROUTER_KEYS = (process.env.OPENROUTER_KEYS || "")
   .split(",").map(k => k.trim()).filter(Boolean);
 const OPENROUTER_API_URL = process.env.OPENROUTER_API_URL || "https://openrouter.ai/api/v1";
-const OPENROUTER_VISION_MODEL = process.env.OPENROUTER_VISION_MODEL || "google/gemini-2.5-flash";
+const OPENROUTER_VISION_MODEL = process.env.OPENROUTER_VISION_MODEL || "google/gemini-2.5-flash-lite";
+
+/* v33.2: سقف توکن خروجی از محیط. کلید OpenRouter با اعتبار صفر، با max_tokens بالا
+   خطای 402 می‌دهد؛ پس پیش‌فرض OpenRouter پایین‌تر است و با OPENROUTER_MAX_TOKENS عوض می‌شود. */
+const AI_MAX_TOKENS = Math.max(64, Math.min(4000, parseInt(process.env.AI_MAX_TOKENS || "1200", 10) || 1200));
+const OPENROUTER_MAX_TOKENS = Math.max(64, Math.min(4000, parseInt(process.env.OPENROUTER_MAX_TOKENS || "600", 10) || 600));
 
 if(!GROQ_KEYS.length && !OPENROUTER_KEYS.length){
   console.error("❌ نه GROQ_KEYS و نه OPENROUTER_KEYS تنظیم شده — هیچ کلیدی نیست؛ فیش‌ها خوانده نمی‌شوند.");
@@ -1671,7 +1676,7 @@ ${ocrText.trim()}
             ]
           }],
           temperature: 0.0,
-          max_tokens: 1200
+          max_tokens: pick.provider === "openrouter" ? OPENROUTER_MAX_TOKENS : AI_MAX_TOKENS
         })
       });
 
