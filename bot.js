@@ -1071,7 +1071,9 @@ async function buildGroupLedgerPdf(opt){
   const total = rows.reduce((a, b) => a + (Number(b.amount) || 0), 0);
   const fromDay = o.fromDay || (rows[0] && rows[0].day) || "";
   const toDay = o.toDay || (rows[rows.length - 1] && rows[rows.length - 1].day) || "";
-  const title = shapeFa(String(o.groupName || "GROUP")) + " — OK AMOUNTS"; /* نام فارسی درست بنشیند */
+  /* عنوان انگلیسی می‌ماند تا متن فارسی در نمایشگرها به‌هم نریزد؛ نام گروه در اسم فایل است */
+  const asciiName = String(o.groupName || "").replace(/[^\x20-\x7E]+/g, " ").replace(/\s+/g, " ").trim();
+  const title = "OK AMOUNTS" + (asciiName ? " — " + asciiName.toUpperCase() : "");
   const head = () => {
     doc.fillColor("#0f172a").fontSize(15).text(title, M, M, { width: CW, align: "center" });
     doc.fillColor("#475569").fontSize(9.5)
