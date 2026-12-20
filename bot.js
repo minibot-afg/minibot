@@ -1031,6 +1031,92 @@ async function rasterizePdf(vector, scale){
   }
 }
 
+/* ---------- v33.10: دفتر حساب یک گروه (انگلیسی/عددی، مثل نمونه) ---------- */
+function pad2(n){ return String(n).padStart(2, "0"); }
+function ledgerDate(ts){
+  const d = new Date((Number(ts) || 0) + TALLY_TZ_OFFSET_MIN * 60000);
+  return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate());
+}
+function ledgerTime(ts){
+  const d = new Date((Number(ts) || 0) + TALLY_TZ_OFFSET_MIN * 60000);
+  let h = d.getUTCHours();
+  const ap = h >= 12 ? "PM" : "AM";
+  h = h % 12; if(h === 0) h = 12;
+  return pad2(h) + ":" + pad2(d.getUTCMinutes()) + " " + ap;
+}
+function ledgerMoney(n){
+  const v = Math.round((Number(n) || 0) * 100) / 100;
+  const parts = String(v).split(".");
+  let out = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  if(parts[1]) out += "." + parts[1];
+  return out;
+}
+async function buildGroupLedgerPdf(opt){
+  const o = opt || {};
+  if(!PDFDocument) throw new Error("pdfkit nصب نیست");
+  const rows = Array.isArray(o.rows) ? o.rows.slice() : [];
+  const doc = new PDFDocument({ size: "A4", margin: 36, autoFirstPage: true });
+  doc.page.margins.bottom = 0;
+  const chunks = [];
+  const finished = new Promise((res, rej) => {
+    doc.on("data", c => chunks.push(c));
+    doc.on("end", () => res(Buffer.concat(chunks)));
+    doc.on("error", rej);
+  });
+  try{ doc.registerFont("f", require("path").join(__dirname, "assets", "Vazirmatn-Regular.ttf")); doc.font("f"); }catch(e){}
+  const W = doc.page.width, H = doc.page.height, M = 36, CW = W - M * 2;
+  const colNo = 44, colAmt = 150, colDate = 120, colTime = 110;
+  const xNo = M, xAmt = xNo + colNo, xDate = xAmt + colAmt, xTime = xDate + colDate;
+  const PER = 32;
+  const total = rows.reduce((a, b) => a + (Number(b.amount) || 0), 0);
+  const fromDay = o.fromDay || (rows[0] && rows[0].day) || "";
+  const toDay = o.toDay || (rows[rows.length - 1] && rows[rows.length - 1].day) || "";
+  const title = String(o.groupName || "GROUP").toUpperCase() + " — OK AMOUNTS";
+  const head = () => {
+    doc.fillColor("#0f172a").fontSize(15).text(title, M, M, { width: CW, align: "center" });
+    doc.fillColor("#475569").fontSize(9.5)
+       .text("Rows: " + ledgerMoney(rows.length) + "    Range: " + (fromDay || "-") + "  →  " + (toDay || "-") + "    Total: " + ledgerMoney(total), M, M + 22, { width: CW, align: "center" });
+    const y = M + 46;
+    doc.rect(M, y, CW, 20).fill("#eef2f7");
+    doc.fillColor("#0f172a").fontSize(9.5);
+    doc.text("#", xNo, y + 6, { width: colNo, align: "left" });
+    doc.text("Amount", xAmt, y + 6, { width: colAmt - 10, align: "right" });
+    doc.text("Date", xDate, y + 6, { width: colDate - 10, align: "left" });
+    doc.text("Time", xTime, y + 6, { width: colTime - 10, align: "left" });
+    return y + 26;
+  };
+  let y = head();
+  rows.forEach((r, i) => {
+    if(y > H - 70){ doc.addPage({ size: "A4", margin: 36 }); doc.page.margins.bottom = 0; y = head(); }
+    doc.fillColor(i % 2 ? "#0f172a" : "#1e293b").fontSize(9.5);
+    doc.text(String(i + 1), xNo, y, { width: colNo, align: "left" });
+    doc.text(ledgerMoney(r.amount), xAmt, y, { width: colAmt - 10, align: "right" });
+    doc.text(r.day || ledgerDate(r.ts), xDate, y, { width: colDate - 10, align: "left" });
+    doc.text(ledgerTime(r.ts), xTime, y, { width: colTime - 10, align: "left" });
+    y += 16;
+    doc.moveTo(M, y - 4).lineTo(M + CW, y - 4).lineWidth(0.3).strokeColor("#e2e8f0").stroke();
+  });
+  if(!rows.length){
+    doc.fillColor("#94a3b8").fontSize(10).text("No receipts counted for this group yet.", M, y + 6, { width: CW, align: "center" });
+    y += 26;
+  }
+  if(y > H - 60){ doc.addPage({ size: "A4", margin: 36 }); doc.page.margins.bottom = 0; y = M + 10; }
+  doc.moveTo(M, y + 4).lineTo(M + CW, y + 4).lineWidth(1).strokeColor("#0f172a").stroke();
+  doc.fillColor("#0f172a").fontSize(11)
+     .text("TOTAL (" + ledgerMoney(rows.length) + " rows)", M, y + 12, { width: CW - 160, align: "left" })
+     .text(ledgerMoney(total), xAmt, y + 12, { width: CW - (xAmt - M), align: "right" });
+  /* شماره صفحه در پایین هر صفحه */
+  const range = doc.bufferedPageRange();
+  for(let p = 0; p < range.count; p++){
+    doc.switchToPage(range.start + p);
+    doc.fillColor("#94a3b8").fontSize(8)
+       .text("Mini Bot  ·  Page " + (p + 1) + " / " + range.count, M, H - 34, { width: CW, align: "center" });
+  }
+  doc.end();
+  /* متن انگلیسی است؛ بدون تصویری‌کردن تا حجم کم بماند */
+  return finished;
+}
+
 /* ساخت فایل PDF یک گروه در یک روز */
 async function buildTallyPdf(opt){
   const o = opt || {};
@@ -3336,6 +3422,19 @@ class UserBot {
     return out;
   }
 
+  /* همه‌ی ردیف‌های یک گروه (کل تاریخچه) */
+  tallyAllRows(jid){
+    const out = [];
+    const c = this.tally.counted || {};
+    for(const id of Object.keys(c)){
+      const r = c[id];
+      if(!r || r.g !== jid) continue;
+      out.push({ ts: r.ts, amount: Number(r.amount) || 0, day: r.day || tallyDayKey(r.ts), from: r.from || "" });
+    }
+    out.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    return out;
+  }
+
   /* هر گروه یک PDF — به چت خودِ ربات (Message Yourself) */
   async sendTallyReports(day){
     const res = { ok: false, day: String(day || ""), sent: 0, groups: [], error: "" };
@@ -5265,7 +5364,7 @@ app.post("/api/tally-import-undo", (req, res) => {
   res.status(r.ok ? 200 : 400).json(r);
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.9", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report", "token-cap-env", "groq-model-fallback", "provider-alternate", "tally-ok-reply"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.10", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report", "token-cap-env", "groq-model-fallback", "provider-alternate", "tally-ok-reply", "tally-group-pdf"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -5695,6 +5794,31 @@ app.post("/api/tally-report-send", async (req, res) => {
   const day = String((req.body && req.body.day) || "") || tallyNow();
   const r = await u.sendTallyReports(day);
   res.status(r.ok ? 200 : 400).json(Object.assign({ report: u.tallyReportCfg() }, r));
+});
+
+/* v33.10: دانلود PDF دفتر حساب یک گروه (کل تاریخچه) */
+app.get("/api/tally-report-pdf", async (req, res) => {
+  try{
+    const u = req.user;
+    const jid = String((req.query && req.query.jid) || "");
+    if(!jid.endsWith("@g.us")) return res.status(400).json({ ok: false, error: "گروه نامعتبر" });
+    const rows = u.tallyAllRows(jid);
+    if(!rows.length) return res.status(404).json({ ok: false, error: "برای این گروه فیشی شمرده نشده" });
+    const g = u.tallyGroup(jid) || {};
+    const name = g.name || u.groupNameOf(jid) || "GROUP";
+    const buf = await buildGroupLedgerPdf({
+      groupName: name, rows,
+      fromDay: rows[0].day, toDay: rows[rows.length - 1].day
+    });
+    const safe = String(name).replace(/[^\w\u0600-\u06FF-]+/g, "_").slice(0, 40) || "group";
+    res.set("Content-Type", "application/pdf");
+    res.set("Content-Disposition", 'attachment; filename="' + safe + "-report.pdf" + '"');
+    res.set("Cache-Control", "no-store");
+    res.send(buf);
+  }catch(e){
+    console.error("tally-report-pdf:", e.message);
+    res.status(500).json({ ok: false, error: "ساخت PDF ناموفق بود" });
+  }
 });
 
 /* v22: ثبت دستی فیش — فایل از گوشی کاربر مستقیم به ربات
