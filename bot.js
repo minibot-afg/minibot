@@ -927,6 +927,11 @@ function isOkEmoji(text){
   const s = String(text || "").replace(/[\uFE0F\u200D]/g, "").trim();
   return TALLY_OK_EMOJIS.includes(s);
 }
+/* v33.9: 🆗 هر جایی داخل متن ریپلای — مثل «4500🆗» یا «۴٬۵۰۰ 🆗» */
+function hasOkEmoji(text){
+  const s = String(text || "").replace(/[\uFE0F\u200D]/g, "");
+  return s.indexOf("\u{1F197}") >= 0;
+}
 /* v33: مبلغ فقط از متن ریپلای — «4000🆗️»، «۴٬۰۰۰»، «4,000» همه یکی */
 function parseTallyAmount(text){
   const raw = toEnglishDigits(String(text || ""));
@@ -3159,6 +3164,8 @@ class UserBot {
   tallyNoteReply(jid, quotedId, text, byJid){
     try{
       if(!quotedId || !this.tallyGroup(jid) || this.tally.counted[quotedId]) return false;
+      /* v33.9: فقط ریپلایِ مبلغ که 🆗 هم دارد — ری‌اکشن لازم نیست */
+      if(!hasOkEmoji(text)) return false;
       const amount = parseTallyAmount(text);
       if(!amount) return false;
       const p = this.tally.pending[quotedId];
@@ -3173,14 +3180,14 @@ class UserBot {
     if(!this.tallyEnabled()) return false; /* خاموش است */
     try{
       const p = this.tally.pending[id];
-      if(!p || !p.ok || !p.reply) return false; /* باید هم 🆗️ و هم ریپلای باشد */
+      if(!p || !p.reply) return false; /* v33.9: فقط ریپلایِ مبلغ با 🆗 کافی است */
       if(this.tally.counted[id]) return false;
       const amount = p.reply.amount;
       const ts = p.ts || Date.now();
       const day = tallyDayKey(ts); /* مرز روز به وقت کابل */
       this.tally.counted[id] = {
         g: jid, amount, ts, day,
-        by: p.reply.by || p.ok.by || "", from: p.from || "",
+        by: p.reply.by || (p.ok && p.ok.by) || "", from: p.from || "",
         text: p.reply.text || ""
       };
       delete this.tally.pending[id];
@@ -5258,7 +5265,7 @@ app.post("/api/tally-import-undo", (req, res) => {
   res.status(r.ok ? 200 : 400).json(r);
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.8", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report", "token-cap-env", "groq-model-fallback", "provider-alternate"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.9", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report", "token-cap-env", "groq-model-fallback", "provider-alternate", "tally-ok-reply"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
