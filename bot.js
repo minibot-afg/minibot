@@ -68,33 +68,33 @@ const GROQ_KEYS = (process.env.GROQ_KEYS || "")
   for(const k of extra){ if(!GROQ_KEYS.includes(k)) GROQ_KEYS.push(k); }
 })();
 
-/* v22: کلیدهای OpenRouter — فقط پشتیبان؛ وقتی همه‌ی کلیدهای Groq در استراحت باشند */
-const OPENROUTER_KEYS = (process.env.OPENROUTER_KEYS || "")
+/* v36: کلیدهای Gemini — سرویس اصلی خواندن فیش (OpenRouter کامل حذف شد).
+   GEMINI_KEYS می‌تواند چند کلید با کاما باشد؛ GEMINI_API_KEY هم پذیرفته می‌شود. */
+const GEMINI_KEYS = (process.env.GEMINI_KEYS || process.env.GEMINI_API_KEY || "")
   .split(",").map(k => k.trim()).filter(Boolean);
-const OPENROUTER_API_URL = process.env.OPENROUTER_API_URL || "https://openrouter.ai/api/v1";
-const OPENROUTER_VISION_MODEL = process.env.OPENROUTER_VISION_MODEL || "google/gemini-2.5-flash-lite";
+/* مسیر سازگار با OpenAI خود گوگل — همان قالب chat/completions با تصویر */
+const GEMINI_API_URL = process.env.GEMINI_API_URL || "https://generativelanguage.googleapis.com/v1beta/openai";
+const GEMINI_VISION_MODEL = process.env.GEMINI_VISION_MODEL || "gemini-3.5-flash-lite";
 
-/* v33.2: سقف توکن خروجی از محیط. کلید OpenRouter با اعتبار صفر، با max_tokens بالا
-   خطای 402 می‌دهد؛ پس پیش‌فرض OpenRouter پایین‌تر است و با OPENROUTER_MAX_TOKENS عوض می‌شود. */
-/* v33.8: حالت چرخش سرویس‌ها — alternate (پیش‌فرض): Groq و OpenRouter یک‌درمیان */
-const AI_PROVIDER_MODE = String(process.env.AI_PROVIDER_MODE || "alternate").toLowerCase();
+/* v36: حالت سرویس — gemini (پیش‌فرض): اول Gemini، بعد Groq | groq: اول Groq | alternate: یک‌درمیان */
+const AI_PROVIDER_MODE = String(process.env.AI_PROVIDER_MODE || "gemini").toLowerCase();
 const AI_MAX_TOKENS = Math.max(64, Math.min(4000, parseInt(process.env.AI_MAX_TOKENS || "1200", 10) || 1200));
-const OPENROUTER_MAX_TOKENS = Math.max(64, Math.min(4000, parseInt(process.env.OPENROUTER_MAX_TOKENS || "600", 10) || 600));
+const GEMINI_MAX_TOKENS = Math.max(64, Math.min(8000, parseInt(process.env.GEMINI_MAX_TOKENS || "1200", 10) || 1200));
 
-if(!GROQ_KEYS.length && !OPENROUTER_KEYS.length){
-  console.error("❌ نه GROQ_KEYS و نه OPENROUTER_KEYS تنظیم شده — هیچ کلیدی نیست؛ فیش‌ها خوانده نمی‌شوند.");
+if(!GROQ_KEYS.length && !GEMINI_KEYS.length){
+  console.error("❌ نه GEMINI_KEYS و نه GROQ_KEYS تنظیم شده — هیچ کلیدی نیست؛ فیش‌ها خوانده نمی‌شوند.");
 }
-if(OPENROUTER_KEYS.length){
-  console.log("🔀 پشتیبان OpenRouter فعال — " + OPENROUTER_KEYS.length + " کلید | مدل: " + OPENROUTER_VISION_MODEL);
+if(GEMINI_KEYS.length){
+  console.log("♊️ Gemini فعال — " + GEMINI_KEYS.length + " کلید | مدل: " + GEMINI_VISION_MODEL + " | حالت: " + AI_PROVIDER_MODE);
 }
 
 /* v23: استخر درهم — کلیدهای دو سرویس یک‌درمیان، تا هیچ سرویسی تک‌قطبی نشود */
 const KEYPOOL = (function(){
   const out = [];
-  const max = Math.max(GROQ_KEYS.length, OPENROUTER_KEYS.length);
+  const max = Math.max(GROQ_KEYS.length, GEMINI_KEYS.length);
   for(let i = 0; i < max; i++){
+    if(i < GEMINI_KEYS.length) out.push({ provider: "gemini", key: GEMINI_KEYS[i] });
     if(i < GROQ_KEYS.length) out.push({ provider: "groq", key: GROQ_KEYS[i] });
-    if(i < OPENROUTER_KEYS.length) out.push({ provider: "openrouter", key: OPENROUTER_KEYS[i] });
   }
   return out;
 })();
@@ -111,23 +111,33 @@ function resetGroqModel(){
   GROQ_MODEL_IDX = 0;
 }
 
+/* v36: زنجیره‌ی مدل‌های Gemini — اگر مدل پیش‌فرض در دسترس نبود، مدل بعدی امتحان می‌شود */
+const GEMINI_MODEL_CHAIN = String(process.env.GEMINI_MODELS || (GEMINI_VISION_MODEL + ",gemini-3.5-flash,gemini-flash-lite-latest"))
+  .split(",").map(x => x.trim()).filter(Boolean);
+let GEMINI_MODEL_IDX = 0;
+function nextGeminiModel(reason){
+  if(GEMINI_MODEL_CHAIN.length < 2) return;
+  GEMINI_MODEL_IDX = (GEMINI_MODEL_IDX + 1) % GEMINI_MODEL_CHAIN.length;
+  console.warn("🔁 مدل Gemini بعدی: " + GEMINI_MODEL_CHAIN[GEMINI_MODEL_IDX] + " (" + String(reason || "").slice(0, 80) + ")");
+}
+
 const PROVIDERS = {
   groq: { url: GROQ_API_URL, model: () => GROQ_MODEL_CHAIN[GROQ_MODEL_IDX] || VISION_MODEL, headers: () => ({}) },
-  openrouter: {
-    url: OPENROUTER_API_URL,
-    model: () => OPENROUTER_VISION_MODEL,
-    headers: () => ({ "HTTP-Referer": "https://minibot.online", "X-Title": "MiniBot" })
+  gemini: {
+    url: GEMINI_API_URL,
+    model: () => GEMINI_MODEL_CHAIN[GEMINI_MODEL_IDX] || GEMINI_VISION_MODEL,
+    headers: () => ({})
   }
 };
 
 const keyManager = {
   exhausted: new Array(KEYPOOL.length).fill(0),
   cursor: { at: 0 }, /* v23: نشانگر واحد چرخش */
-  cache: { totalKeys: KEYPOOL.length, active: KEYPOOL.length, cooling: 0, groq: GROQ_KEYS.length, openrouter: OPENROUTER_KEYS.length },
+  cache: { totalKeys: KEYPOOL.length, active: KEYPOOL.length, cooling: 0, groq: GROQ_KEYS.length, gemini: GEMINI_KEYS.length },
   rpmPerKey: 30,
 
   init(){
-    console.log("🤖 حالت مستقیم — " + GROQ_KEYS.length + " کلید Groq + " + OPENROUTER_KEYS.length + " کلید OpenRouter = " + KEYPOOL.length + " کلید");
+    console.log("🤖 حالت مستقیم — " + GEMINI_KEYS.length + " کلید Gemini + " + GROQ_KEYS.length + " کلید Groq = " + KEYPOOL.length + " کلید");
     this.refreshStatus();
     setInterval(() => this.refreshStatus(), 30 * 1000);
   },
@@ -136,7 +146,7 @@ const keyManager = {
     const now = Date.now();
     let active = 0, cooling = 0;
     for(const t of this.exhausted){ if(t > now) cooling++; else active++; }
-    this.cache = { totalKeys: KEYPOOL.length, active, cooling, groq: GROQ_KEYS.length, openrouter: OPENROUTER_KEYS.length };
+    this.cache = { totalKeys: KEYPOOL.length, active, cooling, groq: GROQ_KEYS.length, gemini: GEMINI_KEYS.length };
   },
 
   /* v23: چرخش یک‌درمیان روی همه کلیدهای هر دو سرویس */
@@ -170,13 +180,13 @@ const keyManager = {
     return null;
   },
 
-  /* برچسب خوانا برای آمار: Groq #1 / OpenRouter #1 */
+  /* برچسب خوانا برای آمار: Gemini #1 / Groq #1 */
   labelFor(index){
     const p = KEYPOOL[index] && KEYPOOL[index].provider;
     if(!p) return "Key #" + (index + 1);
     let n = 0;
     for(let i = 0; i <= index; i++) if(KEYPOOL[i].provider === p) n++;
-    return (p === "openrouter" ? "OpenRouter #" : "Groq #") + n;
+    return (p === "gemini" ? "Gemini #" : "Groq #") + n;
   },
 
   /* فقط کلید Groq — برای detectModels (لیست مدل‌های Groq) */
@@ -263,7 +273,7 @@ const receiptHealth = {
   save(){ try{ fs.writeFileSync(HEALTH_FILE, JSON.stringify(this.data)); }catch(e){} },
   kName(provider, index){
     try{ if(keyManager && keyManager.labelFor) return keyManager.labelFor(index); }catch(e){}
-    return (provider === "openrouter" ? "OpenRouter #" : "Groq #") + (index + 1);
+    return (provider === "gemini" ? "Gemini #" : "Groq #") + (index + 1);
   },
   /* هر خواندن vision — موفق یا خطا */
   noteRead(provider, index, ms, ok){
@@ -298,7 +308,7 @@ const receiptHealth = {
       totals: this.data.totals,
       keys, banks: this.data.banks, days: this.data.days,
       events: this.data.events.slice(-150).reverse(),
-      keypool: { groq: keyManager.cache.groq || 0, openrouter: keyManager.cache.openrouter || 0 }
+      keypool: { groq: keyManager.cache.groq || 0, gemini: keyManager.cache.gemini || 0 }
     };
   }
 };
@@ -1841,7 +1851,7 @@ function bankNameToKey(bank){
 }
 
 async function extractReceiptInfo(imageInput){
-  if(!KEYPOOL.length) throw new Error("هیچ کلید هوش مصنوعی تنظیم نشده — GROQ_KEYS یا OPENROUTER_KEYS لازم است");
+  if(!KEYPOOL.length) throw new Error("هیچ کلید هوش مصنوعی تنظیم نشده — GEMINI_API_KEY یا GROQ_KEYS لازم است");
   /* ورودی: رشته base64 (سازگاری قدیمی) یا { buffer, base64 } */
   const imageData = typeof imageInput === "string"
     ? { base64: imageInput, buffer: null }
@@ -1931,11 +1941,11 @@ ${ocrText.trim()}
   let attempt = 0;
 
   while(attempt < MAX_ATTEMPTS && Date.now() < DEADLINE){
-    /* v33.8: هر تلاش یک‌درمیان از سرویس دیگر — Groq و OpenRouter کنار هم و به‌ترتیب.
-       اگر یکی کلید آزاد نداشت، همان لحظه از دیگری گرفته می‌شود. */
+    /* v36: Gemini اول؛ اگر کلید آزادی نداشت یا خطا داد، Groq به‌عنوان پشتیبان.
+       حالت alternate: یک‌درمیان. حالت groq: اول Groq. */
     const wantProvider = AI_PROVIDER_MODE === "alternate"
-      ? (attempt % 2 === 0 ? "groq" : "openrouter")
-      : null;
+      ? (attempt % 2 === 0 ? "gemini" : "groq")
+      : (attempt === 0 ? (AI_PROVIDER_MODE === "groq" ? "groq" : "gemini") : null);
     const pick = (wantProvider && keyManager.getNextFor(wantProvider)) || keyManager.getNext();
 
     /* همه کلیدها در استراحت: کمی صبر کن و دوباره امتحان کن (تلاش حساب نمی‌شود) */
@@ -1976,7 +1986,7 @@ ${ocrText.trim()}
             ]
           }],
           temperature: 0.0,
-          max_tokens: pick.provider === "openrouter" ? OPENROUTER_MAX_TOKENS : AI_MAX_TOKENS
+          max_tokens: pick.provider === "gemini" ? GEMINI_MAX_TOKENS : AI_MAX_TOKENS
         })
       });
 
@@ -1987,7 +1997,7 @@ ${ocrText.trim()}
       || (Array.isArray(data) && data[0] && data[0].error && data[0].error.message)
       || "";
 
-      if(res.status === 429 || errMsg.includes("Rate limit")){
+      if(res.status === 429 || errMsg.includes("Rate limit") || /RESOURCE_EXHAUSTED|quota/i.test(errMsg)){
         let waitMs = 60000;
         const match = errMsg.match(/in ([\d.]+)s/);
         if(match) waitMs = Math.ceil(parseFloat(match[1]) * 1000) + 2000;
@@ -1996,11 +2006,13 @@ ${ocrText.trim()}
         continue;
       }
 
-      /* کلید نامعتبر یا بدون اعتبار → استراحت طولانی، نه ۵ ثانیه */
-      if(res.status === 401 || res.status === 402 || res.status === 403){
+      /* کلید نامعتبر یا بدون اعتبار → استراحت طولانی، نه ۵ ثانیه.
+         Gemini کلید نامعتبر را با 400 و پیام API key not valid برمی‌گرداند. */
+      const badKey = res.status === 401 || res.status === 402 || res.status === 403
+        || (res.status === 400 && /auth key|api key|API_KEY_INVALID|permission|unauthenticated/i.test(errMsg));
+      if(badKey){
         keyProblem = true;
-        /* v33.8: OpenRouter زودتر به چرخه برگردد تا هر دو سرویس کنار هم بمانند */
-        keyManager.markExhausted(index, pick.provider === "openrouter" ? 3 * 60 * 1000 : 30 * 60 * 1000);
+        keyManager.markExhausted(index, 30 * 60 * 1000);
         throw new Error(errMsg || ("کلید " + keyManager.labelFor(index) + " رد شد"));
       }
 
@@ -2031,6 +2043,8 @@ ${ocrText.trim()}
       console.error("خطا تلاش " + attempt + " (" + keyManager.labelFor(index) + "):", e.message);
       /* v33.7: مشکل از مدل بود نه از کلید → مدل بعدی Groq */
       if(pick.provider === "groq" && !keyProblem && !(e.message || "").includes("Rate limit")) nextGroqModel(e.message);
+      /* v36: مدل Gemini موجود نبود/پشتیبانی نشد → مدل بعدی همان سرویس */
+      if(pick.provider === "gemini" && !keyProblem && /not found|not supported|unsupported|invalid model/i.test(e.message || "")) nextGeminiModel(e.message);
       if(e.message && !e.message.includes("Rate limit")){
         /* اگر همین حالا استراحت طولانی‌تری ست شده، آن را خراب نکن */
         if(keyManager.exhausted[index] <= Date.now()) keyManager.markExhausted(index, 5000);
@@ -5563,7 +5577,7 @@ app.post("/api/tally-import-undo", (req, res) => {
   res.status(r.ok ? 200 : 400).json(r);
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "33.10", features: ["session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report", "token-cap-env", "groq-model-fallback", "provider-alternate", "tally-ok-reply", "tally-group-pdf"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "36.0", features: ["gemini-vision", "session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report", "token-cap-env", "groq-model-fallback", "provider-alternate", "tally-ok-reply", "tally-group-pdf"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
