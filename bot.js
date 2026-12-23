@@ -5577,7 +5577,7 @@ app.post("/api/tally-import-undo", (req, res) => {
   res.status(r.ok ? 200 : 400).json(r);
 });
 
-app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "36.0", features: ["gemini-vision", "session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report", "token-cap-env", "groq-model-fallback", "provider-alternate", "tally-ok-reply", "tally-group-pdf"], planAutoRenew: planAutoRenewCfg() }));
+app.get("/api/health", (req, res) => res.json({ ok: true, users: users.size, ts: Date.now(), v: "36.1", features: ["gemini-vision", "session-import", "receipt-recipient-filter", "receipt-sender-phone", "confirm-sender-phone", "dup-reply-same-chat", "wa-connect-fix", "clean-session-start", "pair-without-qr", "public-qr-link", "wa-version-floor", "phone-normalize", "receipt-retention", "admin-backup-now", "plan-auto-renew", "otp-api", "group-tally", "instant-backup", "tally-user-api", "tally-import", "tally-toggle", "tally-report", "token-cap-env", "groq-model-fallback", "provider-alternate", "tally-ok-reply", "tally-group-pdf"], planAutoRenew: planAutoRenewCfg() }));
 
 app.get("/api/auth/me", (req, res) => {
   const gid = sessionGid(req);
@@ -6026,9 +6026,12 @@ app.get("/api/tally-report-pdf", async (req, res) => {
       groupName: name, rows,
       fromDay: rows[0].day, toDay: rows[rows.length - 1].day
     });
-    const safe = String(name).replace(/[^\w\u0600-\u06FF-]+/g, "_").slice(0, 40) || "group";
+    /* v36.1: نام فارسی در هدر HTTP مجاز نیست (ERR_INVALID_CHAR) — این باعث می‌شد
+       دانلود PDF برای گروه‌های با نام فارسی ۵۰۰ بدهد. نام ASCII + UTF-8 (RFC 5987). */
+    const asciiName = String(name).replace(/[^\x20-\x7E]+/g, "_").replace(/["\\]/g, "").replace(/_+/g, "_").slice(0, 40) || "group";
+    const utf8Name = encodeURIComponent(String(name || "group").slice(0, 60)).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
     res.set("Content-Type", "application/pdf");
-    res.set("Content-Disposition", 'attachment; filename="' + safe + "-report.pdf" + '"');
+    res.set("Content-Disposition", 'attachment; filename="' + asciiName + '-report.pdf"; filename*=UTF-8\'\'' + utf8Name + '-report.pdf');
     res.set("Cache-Control", "no-store");
     res.send(buf);
   }catch(e){
